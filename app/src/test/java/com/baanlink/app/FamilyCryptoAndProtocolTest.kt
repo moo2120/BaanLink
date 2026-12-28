@@ -149,6 +149,65 @@ class FamilyCryptoAndProtocolTest {
     }
 
     @Test
+    fun inviteUriExtractedFromPlainTextAndRemoteUrlDetected() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val uri = FamilyCrypto.buildInviteUri("บ้านสุขใจ", key, adminDeviceId = "dev-host-1")
+        val wrappedPlainText = """
+            สวัสดีทุกคน กดคัดลอกข้อความนี้ไปวางใน BaanLink ได้เลยนะ
+            $uri
+            ขอบคุณครับ
+        """.trimIndent()
+
+        val parsed = FamilyCrypto.parseInviteUri(wrappedPlainText)
+        assertNotNull(parsed)
+        assertEquals("บ้านสุขใจ", parsed!!.familyName)
+        assertEquals(key, parsed.familyKeyBase64)
+        assertEquals("dev-host-1", parsed.adminDeviceId)
+
+        assertEquals(
+            "https://example.com/family/baanlink-invite.txt",
+            FamilyCrypto.extractRemoteHttpUrl("ลิ้งก์เชิญ: https://example.com/family/baanlink-invite.txt.")
+        )
+    }
+
+    @Test
+    fun groupRenamedAndProfileUpdatePacketsWithIconRoundTrip() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val groupId = FamilyCrypto.deriveGroupId(key)
+
+        val renamePkt = FamilyPacket(
+            messageId = "ren-001",
+            groupId = groupId,
+            senderId = "dev-admin-01",
+            senderName = "พ่อ",
+            senderIcon = "HOME",
+            type = PacketType.GROUP_RENAMED,
+            text = "บ้านอบอุ่น 2026",
+            timestampMs = 1735200300000L
+        )
+        val decRename = FamilyCrypto.decryptPacket(FamilyCrypto.encryptPacket(renamePkt, key), key)
+        assertEquals(renamePkt, decRename)
+        assertFalse(decRename!!.isDirectMessage)
+
+        val profilePkt = FamilyPacket(
+            messageId = "prof-001",
+            groupId = groupId,
+            senderId = "dev-mom-02",
+            senderName = "แม่",
+            senderIcon = "FLORIST",
+            type = PacketType.PROFILE_UPDATE,
+            timestampMs = 1735200400000L
+        )
+        val decProfile = FamilyCrypto.decryptPacket(FamilyCrypto.encryptPacket(profilePkt, key), key)
+        assertEquals(profilePkt, decProfile)
+        assertEquals("FLORIST", decProfile!!.senderIcon)
+        assertFalse(decProfile.isDirectMessage)
+
+        val helloWithIcon = MeshFrame.Hello("dev-mom-02", "แม่", "FLORIST")
+        assertEquals(helloWithIcon, MeshFrame.fromJson(helloWithIcon.toJson()))
+    }
+
+    @Test
     fun meshFramesIncludingPingTypedInventoryAndPtt() {
         val hello = MeshFrame.Hello("dev-123", "แม่")
         assertEquals(hello, MeshFrame.fromJson(hello.toJson()))

@@ -67,7 +67,7 @@ fun OnboardingScreen(
     darkMode: Boolean,
     onToggleDarkMode: () -> Unit,
     onCreateFamily: (familyName: String, nickname: String) -> Unit,
-    onJoinFamily: (inviteUri: String, nickname: String) -> String?
+    onJoinFamily: (inviteInput: String, nickname: String, onResult: (String?) -> Unit) -> Unit
 ) {
     val colors = BaanTheme.colors
     val scrollState = rememberScrollState()
@@ -81,6 +81,7 @@ fun OnboardingScreen(
     var showCreateForm by remember { mutableStateOf(false) }
     var showManualJoin by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var isJoiningRemote by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val quickNames = listOf("พ่อ", "แม่", "ลูก", "พี่", "น้อง", "ตา/ยาย")
@@ -306,7 +307,7 @@ fun OnboardingScreen(
                             },
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("หรือวางโค้ดเชิญด้วยตัวเอง")
+                            Text("วางโค้ดเชิญ / ข้อความ / ลิงก์ไฟล์ .txt")
                         }
                     }
 
@@ -323,7 +324,8 @@ fun OnboardingScreen(
                                     manualInviteCode = it
                                     errorMessage = null
                                 },
-                                label = { Text("วางโค้ด baanlink://v1?...") },
+                                label = { Text("วาง baanlink://... ข้อความ หรือ URL ไฟล์ข้อความ") },
+                                placeholder = { Text("เช่น baanlink://v1?... หรือ https://.../invite.txt") },
                                 textStyle = MaterialTheme.typography.bodyLarge,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 modifier = Modifier
@@ -336,17 +338,23 @@ fun OnboardingScreen(
                                             }
                                         }
                                     },
-                                maxLines = 3,
+                                maxLines = 4,
                                 shape = RoundedCornerShape(16.dp)
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Button(
+                                enabled = !isJoiningRemote,
                                 onClick = {
                                     val cleanNick = nickname.trim()
                                     if (cleanNick.isEmpty()) {
                                         errorMessage = "กรุณาใส่ชื่อของคุณ"
                                     } else {
-                                        errorMessage = onJoinFamily(manualInviteCode, cleanNick)
+                                        errorMessage = null
+                                        isJoiningRemote = true
+                                        onJoinFamily(manualInviteCode, cleanNick) { err ->
+                                            isJoiningRemote = false
+                                            errorMessage = err
+                                        }
                                     }
                                 },
                                 modifier = Modifier
@@ -354,7 +362,10 @@ fun OnboardingScreen(
                                     .heightIn(min = 50.dp),
                                 shape = RoundedCornerShape(16.dp)
                             ) {
-                                Text("เข้าร่วมวง", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (isJoiningRemote) "กำลังอ่านโค้ดจากลิงก์..." else "เข้าร่วมวง",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -380,7 +391,11 @@ fun OnboardingScreen(
         QrScannerDialog(
             onQrScanned = { scanned ->
                 showQrScanner = false
-                errorMessage = onJoinFamily(scanned, nickname.trim())
+                isJoiningRemote = true
+                onJoinFamily(scanned, nickname.trim()) { err ->
+                    isJoiningRemote = false
+                    errorMessage = err
+                }
             },
             onDismiss = { showQrScanner = false }
         )

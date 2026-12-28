@@ -173,6 +173,8 @@ fun HomeScreen(
     onSetFontPreset: (AppFontScalePreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
     onClearAllMessages: () -> Unit,
+    onRenameFamily: (String) -> Unit,
+    onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -799,6 +801,8 @@ fun HomeScreen(
             onSetFontPreset = onSetFontPreset,
             onRemoveMember = onRemoveMember,
             onClearAllMessages = onClearAllMessages,
+            onRenameFamily = onRenameFamily,
+            onUpdateMyIcon = onUpdateMyIcon,
             onClaimAdmin = onClaimAdmin,
             onRotateFamilyKey = onRotateFamilyKey,
             onSelectDirectChat = { deviceId ->
@@ -1043,7 +1047,7 @@ private fun ChatTabContent(
             .fillMaxSize()
             .imePadding()
     ) {
-        // Recipient Selector Strip with status-coded member icons + tiny status badge under each name
+        // Recipient Selector Strip with aligned Group + Status-coded Member chips (name width anchored to icon size)
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1056,117 +1060,37 @@ private fun ChatTabContent(
             item {
                 val isSelected = selectedTargetId == null
                 val unread = unreadCounts[BaanLinkViewModel.CHANNEL_GROUP] ?: 0
-                TactileCard(
-                    onClick = { onSelectChannel(null) },
-                    containerColor = if (isSelected) colors.tealPrimary else colors.surface,
-                    borderColor = if (isSelected) Color.Transparent else colors.hairline,
-                    shadowElevation = 0.dp,
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Groups,
-                            contentDescription = null,
-                            tint = if (isSelected) Color.White else colors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column {
-                            Text(
-                                text = if (unread > 0) "ทั้งบ้าน ($unread)" else "ทั้งบ้าน",
-                                color = if (isSelected) Color.White else colors.textPrimary,
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "ห้องรวม",
-                                color = if (isSelected) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
+                GroupChannelChip(
+                    title = "ทั้งบ้าน",
+                    subtitle = "ห้องรวม",
+                    isSelected = isSelected,
+                    selectedColor = colors.tealPrimary,
+                    unreadCount = unread,
+                    onClick = { onSelectChannel(null) }
+                )
             }
 
             items(members, key = { it.deviceId }) { member ->
-                val isSelected = selectedTargetId == member.deviceId
-                val unread = unreadCounts[member.deviceId] ?: 0
-                val statusLabel = memberStatusShortLabel(member.onlineStatus)
-                val statusColor = when (member.onlineStatus) {
-                    MemberOnlineStatus.NEARBY -> colors.safeGreen
-                    MemberOnlineStatus.INTERNET -> colors.nostrBlue
-                    MemberOnlineStatus.OFFLINE -> colors.offlineText
-                }
-                val chipBg = when {
-                    isSelected -> colors.dmPurple
-                    member.onlineStatus == MemberOnlineStatus.OFFLINE -> colors.offlineBg
-                    else -> colors.surface
-                }
-                val chipBorder = when {
-                    isSelected -> Color.Transparent
-                    member.onlineStatus == MemberOnlineStatus.NEARBY -> colors.safeGreen.copy(alpha = 0.35f)
-                    member.onlineStatus == MemberOnlineStatus.INTERNET -> colors.nostrBlue.copy(alpha = 0.35f)
-                    else -> colors.offlineDot.copy(alpha = 0.30f)
-                }
-                TactileCard(
-                    onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = chipBg,
-                    borderColor = chipBorder,
-                    shadowElevation = 0.dp,
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MemberAvatar(
-                            name = member.nickname,
-                            size = 30.dp,
-                            onlineStatus = member.onlineStatus
-                        )
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Column {
-                            Text(
-                                text = if (unread > 0) "${member.nickname} ($unread)" else member.nickname,
-                                color = if (isSelected) Color.White else colors.textPrimary,
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 110.dp)
-                            )
-                            Text(
-                                text = statusLabel,
-                                color = if (isSelected) Color.White.copy(alpha = 0.90f) else statusColor,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
+                MemberStatusChip(
+                    member = member,
+                    isSelected = selectedTargetId == member.deviceId,
+                    unreadCount = unreadCounts[member.deviceId] ?: 0,
+                    onClick = { onSelectChannel(member.deviceId) }
+                )
             }
 
             if (config.isAdmin && messages.isNotEmpty()) {
                 item {
                     TactileCard(
                         onClick = onRequestClearAll,
+                        modifier = Modifier.heightIn(min = 50.dp),
                         containerColor = colors.sosBg,
                         borderColor = colors.sosRed.copy(alpha = 0.25f),
                         shadowElevation = 0.dp,
                         shape = RoundedCornerShape(18.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -1268,8 +1192,13 @@ private fun ChatTabContent(
                                 Spacer(modifier = Modifier.height(if (sameGroupAsPrev) 3.dp else 9.dp))
                             }
 
+                            val senderIconKey = members.firstOrNull { it.deviceId == msg.packet.senderId }?.avatarIcon
+                                ?.takeIf { it.isNotBlank() }
+                                ?: msg.packet.senderIcon.orEmpty()
+
                             ChatMessageBubble(
                                 message = msg,
+                                senderIconKey = senderIconKey,
                                 maxBubbleWidth = bubbleMaxWidth,
                                 isDmMode = selectedMember != null,
                                 hideSenderHeader = sameGroupAsPrev || selectedMember != null,
@@ -1471,88 +1400,24 @@ private fun WalkieTalkieTabContent(
     ) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             item {
-                val isSelected = selectedTargetId == null
-                TactileCard(
-                    onClick = { onSelectChannel(null) },
-                    containerColor = if (isSelected) colors.radioAmber else colors.surface,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.Groups,
-                            contentDescription = null,
-                            tint = if (isSelected) Color.White else colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "พูดกับทั้งบ้าน",
-                            color = if (isSelected) Color.White else colors.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
+                GroupChannelChip(
+                    title = "พูดกับทั้งบ้าน",
+                    subtitle = "ช่องรวม",
+                    isSelected = selectedTargetId == null,
+                    selectedColor = colors.radioAmber,
+                    onClick = { onSelectChannel(null) }
+                )
             }
             items(members, key = { it.deviceId }) { member ->
-                val isSelected = selectedTargetId == member.deviceId
-                val statusLabel = memberStatusShortLabel(member.onlineStatus)
-                val statusColor = when (member.onlineStatus) {
-                    MemberOnlineStatus.NEARBY -> colors.safeGreen
-                    MemberOnlineStatus.INTERNET -> colors.nostrBlue
-                    MemberOnlineStatus.OFFLINE -> colors.offlineText
-                }
-                val chipBg = when {
-                    isSelected -> colors.dmPurple
-                    member.onlineStatus == MemberOnlineStatus.OFFLINE -> colors.offlineBg
-                    else -> colors.surface
-                }
-                val chipBorder = when {
-                    isSelected -> Color.Transparent
-                    member.onlineStatus == MemberOnlineStatus.NEARBY -> colors.safeGreen.copy(alpha = 0.35f)
-                    member.onlineStatus == MemberOnlineStatus.INTERNET -> colors.nostrBlue.copy(alpha = 0.35f)
-                    else -> colors.offlineDot.copy(alpha = 0.30f)
-                }
-                TactileCard(
-                    onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = chipBg,
-                    borderColor = chipBorder,
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MemberAvatar(member.nickname, size = 30.dp, onlineStatus = member.onlineStatus)
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Column {
-                            Text(
-                                member.nickname,
-                                color = if (isSelected) Color.White else colors.textPrimary,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 110.dp)
-                            )
-                            Text(
-                                text = statusLabel,
-                                color = if (isSelected) Color.White.copy(alpha = 0.90f) else statusColor,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
+                MemberStatusChip(
+                    member = member,
+                    isSelected = selectedTargetId == member.deviceId,
+                    onClick = { onSelectChannel(member.deviceId) }
+                )
             }
         }
 
@@ -1973,6 +1838,7 @@ private fun SafetyCard(
 @Composable
 private fun ChatMessageBubble(
     message: StoredMessage,
+    senderIconKey: String = "",
     maxBubbleWidth: androidx.compose.ui.unit.Dp,
     isDmMode: Boolean,
     hideSenderHeader: Boolean,
@@ -1998,7 +1864,7 @@ private fun ChatMessageBubble(
     ) {
         if (!message.isMine && !isDmMode) {
             if (showAvatar) {
-                MemberAvatar(packet.senderName, size = 28.dp)
+                MemberAvatar(packet.senderName, size = 28.dp, iconKey = senderIconKey)
             } else {
                 Spacer(modifier = Modifier.width(28.dp))
             }

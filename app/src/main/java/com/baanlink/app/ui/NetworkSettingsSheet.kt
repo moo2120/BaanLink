@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
@@ -108,6 +110,8 @@ fun NetworkSettingsSheet(
     onSetFontPreset: (AppFontScalePreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
     onClearAllMessages: () -> Unit,
+    onRenameFamily: (String) -> Unit,
+    onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
     onSelectDirectChat: (String) -> Unit,
@@ -140,6 +144,8 @@ fun NetworkSettingsSheet(
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmRotateKey by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var familyNameDraft by remember(config.familyName) { mutableStateOf(config.familyName) }
     var memberPendingRemove by remember { mutableStateOf<FamilyMember?>(null) }
 
     ModalBottomSheet(
@@ -156,33 +162,120 @@ fun NetworkSettingsSheet(
                 .padding(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Overflow-proof Header
+            // Overflow-proof Header with live avatar + Admin Rename shortcut
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = config.familyName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    MemberAvatar(
+                        name = config.nickname,
+                        size = 40.dp,
+                        iconKey = config.avatarIcon
                     )
-                    Text(
-                        text = "${config.nickname} (${if (config.isAdmin) "เครื่องหลัก" else "สมาชิก"}) • v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = config.familyName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (config.isAdmin) {
+                                IconButton(
+                                    onClick = {
+                                        familyNameDraft = config.familyName
+                                        showRenameDialog = true
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "เปลี่ยนชื่อกลุ่ม",
+                                        tint = colors.tealPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${config.nickname} (${if (config.isAdmin) "เจ้าบ้าน" else "สมาชิก"}) • v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(onClick = onReconnectAll, shape = RoundedCornerShape(12.dp)) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("เชื่อมใหม่")
+                }
+            }
+
+            // 0. Personal Avatar Icon Picker (available for EVERY user including Host Admin!)
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Face, contentDescription = null, tint = colors.tealPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text("ไอคอนประจำตัวของฉัน", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                        Text("แตะเลือกเพื่อซิงก์ไอคอนไปยังทุกเครื่องในบ้านทันที", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MEMBER_ICON_OPTIONS.forEach { option ->
+                        val selected = config.avatarIcon.equals(option.key, ignoreCase = true)
+                        TactileCard(
+                            onClick = { onUpdateMyIcon(option.key) },
+                            containerColor = if (selected) colors.tealSoft else colors.surfaceMuted,
+                            borderColor = if (selected) colors.tealPrimary else Color.Transparent,
+                            borderWidth = if (selected) 1.5.dp else 1.dp,
+                            shadowElevation = 0.dp,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (option.icon != null) {
+                                    Icon(
+                                        imageVector = option.icon,
+                                        contentDescription = option.label,
+                                        tint = if (selected) colors.tealPrimary else colors.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = config.nickname.trim().firstOrNull()?.uppercase() ?: "ส",
+                                        color = if (selected) colors.tealPrimary else colors.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = option.label,
+                                    color = if (selected) colors.tealPrimary else colors.textPrimary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -280,7 +373,12 @@ fun NetworkSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                MemberAvatar(member.nickname, size = 30.dp, onlineStatus = member.onlineStatus)
+                                MemberAvatar(
+                                    name = member.nickname,
+                                    size = 32.dp,
+                                    onlineStatus = member.onlineStatus,
+                                    iconKey = member.avatarIcon
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -332,6 +430,22 @@ fun NetworkSettingsSheet(
 
                 if (config.isAdmin) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+                    OutlinedButton(
+                        onClick = {
+                            familyNameDraft = config.familyName
+                            showRenameDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.tealPrimary)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = colors.tealPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("เปลี่ยนชื่อกลุ่มครอบครัว (ซิงก์ทุกเครื่อง)", color = colors.tealPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { confirmClearAll = true },
                         modifier = Modifier
@@ -749,6 +863,48 @@ fun NetworkSettingsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { memberPendingRemove = null }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    // Host Admin live group rename dialog (zero cold start)
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = colors.surface,
+            title = { Text("เปลี่ยนชื่อกลุ่มครอบครัว") },
+            text = {
+                Column {
+                    Text(
+                        "ชื่อใหม่จะอัปเดตทันทีบนเครื่องนี้และซิงก์ไปยังสมาชิกทุกคนในวงโดยไม่ต้องปิดเปิดแอปใหม่",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = familyNameDraft,
+                        onValueChange = { familyNameDraft = it },
+                        label = { Text("ชื่อกลุ่มใหม่") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = familyNameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val next = familyNameDraft.trim()
+                        if (next.isNotEmpty()) {
+                            onRenameFamily(next)
+                            showRenameDialog = false
+                        }
+                    }
+                ) { Text("บันทึกชื่อกลุ่ม", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("ยกเลิก") }
             }
         )
     }

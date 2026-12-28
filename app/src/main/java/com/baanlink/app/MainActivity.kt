@@ -127,8 +127,8 @@ class MainActivity : ComponentActivity() {
                         onCreateFamily = { familyName, nickname ->
                             viewModel.createFamily(familyName, nickname)
                         },
-                        onJoinFamily = { uri, nickname ->
-                            viewModel.joinFamilyByUri(uri, nickname)
+                        onJoinFamily = { input, nickname, onResult ->
+                            viewModel.joinFamilyByInput(input, nickname, onResult)
                         }
                     )
                 } else {
@@ -161,6 +161,8 @@ class MainActivity : ComponentActivity() {
                         onSetFontPreset = viewModel::setFontScalePreset,
                         onRemoveMember = viewModel::removeMemberAsAdmin,
                         onClearAllMessages = viewModel::clearAllMessagesAsAdmin,
+                        onRenameFamily = viewModel::renameFamilyAsAdmin,
+                        onUpdateMyIcon = viewModel::updateMyAvatarIcon,
                         onClaimAdmin = viewModel::claimAdminForLegacyGroup,
                         onRotateFamilyKey = viewModel::rotateFamilyKeyAsAdmin,
                         onRequestPermissions = {

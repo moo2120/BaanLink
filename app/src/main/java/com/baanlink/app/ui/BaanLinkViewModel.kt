@@ -32,7 +32,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 class BaanLinkViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BaanLinkApp
@@ -43,6 +47,11 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
 
     private val voiceRecorder = VoiceNoteRecorder(app)
     private val voicePlayer = VoiceNotePlayer(app)
+    private val inviteHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
 
     val config: StateFlow<FamilyConfig?> = prefs.configFlow
     val darkMode: StateFlow<Boolean> = prefs.darkModeFlow
@@ -181,6 +190,18 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         showBanner("ลบข้อความทั้งหมดในวงครอบครัวแล้ว")
     }
 
+    fun renameFamilyAsAdmin(newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        coordinator.renameFamilyAsAdmin(clean)
+        showBanner("เปลี่ยนชื่อกลุ่มเป็น \"$clean\" แล้ว (ซิงก์ทุกเครื่องอัตโนมัติ)")
+    }
+
+    fun updateMyAvatarIcon(iconKey: String) {
+        coordinator.updateMyAvatarIcon(iconKey)
+        showBanner("เปลี่ยนไอคอนประจำตัวเรียบร้อยแล้ว")
+    }
+
     fun claimAdminForLegacyGroup() {
         prefs.claimAdminForLegacyGroup()
         showBanner("ตั้งเครื่องนี้เป็นเครื่องหลักเรียบร้อยแล้ว")
@@ -268,6 +289,75 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         startNetworking(forceRestart = true)
         showBanner("เข้าร่วมวง \"${cfg.familyName}\" สำเร็จ")
         return null
+    }
+
+    /**
+     * Joins a family from either:
+     * 1. A direct `baanlink://v1?...` invite URI,
+     * 2. Arbitrary plain text containing a `baanlink://v1?...` invite URI, OR
+     * 3. An `http(s)://` URL pointing to a plain-text file containing a `baanlink://v1?...` invite URI.
+     */
+    fun joinFamilyByInput(
+        rawInput: String,
+        nickname: String,
+        onResult: (errorMessage: String?) -> Unit
+    ) {
+        val cleanNick = nickname.trim()
+        if (cleanNick.isEmpty()) {
+            onResult("กรุณาใส่ชื่อของคุณ")
+            return
+        }
+        // Try local direct URI or plain text with embedded baanlink://v1?... first (100% offline)
+        if (FamilyCrypto.parseInviteUri(rawInput) != null) {
+            onResult(joinFamilyByUri(rawInput, cleanNick))
+            return
+        }
+        val remoteUrl = FamilyCrypto.extractRemoteHttpUrl(rawInput)
+        if (remoteUrl == null) {
+            onResult("ไม่พบโค้ด baanlink://v1?... หรือลิงก์ไฟล์ข้อความที่ถูกต้อง")
+            return
+        }
+        viewModelScope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder()
+                        .url(remoteUrl)
+                        .header("Accept", "text/plain, text/*;q=0.9, */*;q=0.5")
+                        .header("User-Agent", "BaanLink-Android")
+                        .build()
+                    inviteHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@withContext Result.failure<String>(Exception("HTTP ${resp.code}"))
+                        }
+                        val stream = resp.body?.byteStream()
+                            ?: return@withContext Result.failure<String>(Exception("ไม่พบเนื้อหาไฟล์"))
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0
+                        while (total < buf.size) {
+                            val r = stream.read(buf, total, buf.size - total)
+                            if (r <= 0) break
+                            total += r
+                        }
+                        Result.success(String(buf, 0, total, Charsets.UTF_8))
+                    }
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            val err = fetched.fold(
+                onSuccess = { body ->
+                    if (FamilyCrypto.parseInviteUri(body) != null) {
+                        joinFamilyByUri(body, cleanNick)
+                    } else {
+                        "ไม่พบโค้ด baanlink://v1?... ภายในไฟล์ข้อความจากลิงก์นี้"
+                    }
+                },
+                onFailure = { e ->
+                    "เปิดลิงก์เชิญไม่ได้ (${e.message?.take(40) ?: "กรุณาเช็กอินเทอร์เน็ต"})"
+                }
+            )
+            onResult(err)
+        }
     }
 
     fun sendText(text: String) {

@@ -122,10 +122,33 @@ object FamilyCrypto {
         }
     }
 
-    fun parseInviteUri(raw: String): FamilyInvite? {
+    private val INVITE_URI_REGEX = Regex("""baanlink://v1\?[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+    private val HTTP_URL_REGEX = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Extracts a baanlink://v1?... invite URI from either a direct invite string
+     * or arbitrary plain text (e.g., copied chat/SMS message or remote .txt file body).
+     */
+    fun extractInviteUriFromText(raw: String): String? {
         val trimmed = raw.trim()
-        if (!trimmed.startsWith(INVITE_SCHEME)) return null
-        val query = trimmed.removePrefix(INVITE_SCHEME)
+        if (trimmed.startsWith(INVITE_SCHEME, ignoreCase = true)) {
+            return trimmed.lineSequence().firstOrNull()?.trim()
+        }
+        return INVITE_URI_REGEX.find(trimmed)?.value?.trimEnd('.', ',', ';', ')', ']')
+    }
+
+    /**
+     * Extracts an http(s):// URL if the user pasted a link to a remote plain-text invite file.
+     */
+    fun extractRemoteHttpUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        return HTTP_URL_REGEX.find(trimmed)?.value?.trimEnd('.', ',', ';', ')', ']')
+    }
+
+    fun parseInviteUri(raw: String): FamilyInvite? {
+        val extracted = extractInviteUriFromText(raw) ?: return null
+        if (!extracted.startsWith(INVITE_SCHEME, ignoreCase = true)) return null
+        val query = extracted.substring(INVITE_SCHEME.length)
         val params = query.split("&").mapNotNull { part ->
             val idx = part.indexOf('=')
             if (idx <= 0) null else part.substring(0, idx) to part.substring(idx + 1)

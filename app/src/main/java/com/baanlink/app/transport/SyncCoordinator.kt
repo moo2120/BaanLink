@@ -311,6 +311,7 @@ class SyncCoordinator(
                 groupId = cfg.groupId,
                 senderId = cfg.deviceId,
                 senderName = cfg.nickname,
+                senderIcon = cfg.avatarIcon,
                 targetId = targetId,
                 targetName = targetName,
                 type = type,
@@ -413,6 +414,89 @@ class SyncCoordinator(
         }
     }
 
+    /**
+     * Host Admin action: renames the family group locally (instant UI refresh, zero cold start)
+     * and broadcasts a GROUP_RENAMED control packet over BLE, GNC, and Nostr to all members.
+     */
+    fun renameFamilyAsAdmin(newName: String) {
+        val cfg = prefs.currentConfig ?: return
+        val clean = newName.trim()
+        if (!cfg.isAdmin || clean.isEmpty()) return
+        scope.launch {
+            val nowMs = System.currentTimeMillis()
+            prefs.updateFamilyName(clean, tsMs = nowMs)
+            val packet = FamilyPacket(
+                messageId = UUID.randomUUID().toString(),
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                senderIcon = cfg.avatarIcon,
+                type = PacketType.GROUP_RENAMED,
+                text = clean,
+                timestampMs = nowMs,
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, cfg.groupId)
+        }
+    }
+
+    /**
+     * Any user (member or Host Admin) can change their personal avatar icon and live-sync it
+     * to all peers immediately across BLE, GNC, and Nostr with zero cold start.
+     */
+    fun updateMyAvatarIcon(iconKey: String) {
+        val updated = prefs.setAvatarIcon(iconKey) ?: return
+        scope.launch {
+            val hello = MeshFrame.Hello(updated.deviceId, updated.nickname, updated.avatarIcon)
+            nearbyMesh.broadcastFrame(hello)
+            bleMesh.broadcastFrame(hello)
+
+            val packet = FamilyPacket(
+                messageId = "profile_${updated.deviceId}_${System.currentTimeMillis()}",
+                groupId = updated.groupId,
+                senderId = updated.deviceId,
+                senderName = updated.nickname,
+                senderIcon = updated.avatarIcon,
+                type = PacketType.PROFILE_UPDATE,
+                timestampMs = System.currentTimeMillis(),
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, updated.familyKeyBase64)
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, updated.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, updated.groupId)
+        }
+    }
+
     fun startLiveWalkieTalkie(targetId: String? = null): Boolean {
         val cfg = prefs.currentConfig ?: return false
         bleMesh.boostConnectionPriorityTemporarily()
@@ -444,7 +528,7 @@ class SyncCoordinator(
     private fun handleLocalPeerConnected(endpointId: String, isBle: Boolean) {
         val cfg = prefs.currentConfig ?: return
         scope.launch {
-            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname)
+            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname, cfg.avatarIcon)
             val inv = MeshFrame.Inventory(db.getRecentInventoryItems(cfg.groupId))
             if (isBle) {
                 bleMesh.sendFrame(endpointId, hello)
@@ -466,7 +550,12 @@ class SyncCoordinator(
             when (frame) {
                 is MeshFrame.Hello -> {
                     if (frame.deviceId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, frame.deviceId)) {
-                        db.upsertMember(cfg.groupId, frame.deviceId, frame.nickname)
+                        db.upsertMember(
+                            groupId = cfg.groupId,
+                            deviceId = frame.deviceId,
+                            nickname = frame.nickname,
+                            avatarIcon = frame.avatarIcon.takeIf { it.isNotBlank() }
+                        )
                         if (isBle) {
                             bleMesh.updatePeerIdentity(fromEndpointId, frame.deviceId, frame.nickname)
                         } else {
@@ -483,7 +572,9 @@ class SyncCoordinator(
                             if (inForeground) true
                             else item.type == PacketType.SOS ||
                                 item.type == PacketType.MEMBER_REMOVED ||
-                                item.type == PacketType.CLEAR_CHAT
+                                item.type == PacketType.CLEAR_CHAT ||
+                                item.type == PacketType.GROUP_RENAMED ||
+                                item.type == PacketType.PROFILE_UPDATE
                         }
                         .map { it.messageId }
                     if (missing.isNotEmpty()) {
@@ -633,6 +724,46 @@ class SyncCoordinator(
             if (!isNewClear) return
         }
 
+        // Handle signed Admin live group rename (zero cold start)
+        if (packet.type == PacketType.GROUP_RENAMED) {
+            val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
+            if (!authorized) return
+            val newName = packet.text?.trim().orEmpty()
+            if (newName.isNotEmpty()) {
+                prefs.applyRemoteGroupRename(newName, packet.timestampMs)
+            }
+            val isNewRename = db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = packet.senderId == cfg.deviceId,
+                syncedGnc = fromGncEndpoint != null,
+                syncedBle = fromBlePeer != null,
+                syncedNostr = fromGncEndpoint == null && fromBlePeer == null
+            )
+            if (!isNewRename) return
+        }
+
+        // Handle live personal avatar icon updates from any member or Host Admin
+        if (packet.type == PacketType.PROFILE_UPDATE) {
+            if (packet.senderId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, packet.senderId)) {
+                db.upsertMember(
+                    groupId = cfg.groupId,
+                    deviceId = packet.senderId,
+                    nickname = packet.senderName,
+                    avatarIcon = packet.senderIcon ?: ""
+                )
+            }
+            val isNewProfile = db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = packet.senderId == cfg.deviceId,
+                syncedGnc = fromGncEndpoint != null,
+                syncedBle = fromBlePeer != null,
+                syncedNostr = fromGncEndpoint == null && fromBlePeer == null
+            )
+            if (!isNewProfile) return
+        }
+
         if (packet.senderId != cfg.deviceId && db.isMemberRevoked(cfg.groupId, packet.senderId)) {
             return
         }
@@ -646,7 +777,12 @@ class SyncCoordinator(
             recordNostrPresence(packet.senderId, packet.timestampMs)
         }
 
-        val isNew = if (packet.type == PacketType.MEMBER_REMOVED || packet.type == PacketType.CLEAR_CHAT) {
+        val isNew = if (
+            packet.type == PacketType.MEMBER_REMOVED ||
+            packet.type == PacketType.CLEAR_CHAT ||
+            packet.type == PacketType.GROUP_RENAMED ||
+            packet.type == PacketType.PROFILE_UPDATE
+        ) {
             true
         } else {
             db.upsertMessage(
@@ -726,6 +862,7 @@ class SyncCoordinator(
             groupId = cfg.groupId,
             senderId = cfg.deviceId,
             senderName = cfg.nickname,
+            senderIcon = cfg.avatarIcon,
             type = PacketType.PRESENCE,
             timestampMs = System.currentTimeMillis()
         )

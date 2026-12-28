@@ -10,6 +10,8 @@ enum class PacketType(val priority: Int) {
     SAFE(1),
     MEMBER_REMOVED(1),
     CLEAR_CHAT(1),
+    GROUP_RENAMED(1),
+    PROFILE_UPDATE(1),
     TEXT(2),
     VOICE(3),
     IMAGE(4),
@@ -49,6 +51,7 @@ data class FamilyConfig(
     val groupId: String,
     val deviceId: String,
     val nickname: String,
+    val avatarIcon: String = "",
     val adminDeviceId: String,
     val nostrPrivKeyHex: String,
     val relays: List<String>,
@@ -80,6 +83,7 @@ data class FamilyMember(
     val deviceId: String,
     val nickname: String,
     val lastSeenMs: Long,
+    val avatarIcon: String = "",
     val isNearbyOnline: Boolean = false,
     val isInternetOnline: Boolean = false,
     val transportLabel: String? = null
@@ -100,6 +104,7 @@ data class FamilyPacket(
     val groupId: String,
     val senderId: String,
     val senderName: String,
+    val senderIcon: String? = null,
     val targetId: String? = null,
     val targetName: String? = null,
     val type: PacketType,
@@ -116,7 +121,9 @@ data class FamilyPacket(
     val isDirectMessage: Boolean
         get() = !targetId.isNullOrBlank() &&
             type != PacketType.MEMBER_REMOVED &&
-            type != PacketType.CLEAR_CHAT
+            type != PacketType.CLEAR_CHAT &&
+            type != PacketType.GROUP_RENAMED &&
+            type != PacketType.PROFILE_UPDATE
 
     fun toJson(): String {
         val obj = JSONObject()
@@ -124,6 +131,7 @@ data class FamilyPacket(
         obj.put("gid", groupId)
         obj.put("sid", senderId)
         obj.put("sn", senderName)
+        senderIcon?.let { obj.put("si", it) }
         targetId?.let { obj.put("tid", it) }
         targetName?.let { obj.put("tn", it) }
         obj.put("ty", type.name)
@@ -149,6 +157,7 @@ data class FamilyPacket(
                 groupId = obj.getString("gid"),
                 senderId = obj.getString("sid"),
                 senderName = obj.optString("sn", "สมาชิก"),
+                senderIcon = if (obj.has("si") && !obj.isNull("si")) obj.getString("si") else null,
                 targetId = if (obj.has("tid") && !obj.isNull("tid")) obj.getString("tid") else null,
                 targetName = if (obj.has("tn") && !obj.isNull("tn")) obj.getString("tn") else null,
                 type = PacketType.fromString(obj.optString("ty", "TEXT")),
@@ -288,7 +297,7 @@ data class InventoryItem(
 }
 
 sealed class MeshFrame {
-    data class Hello(val deviceId: String, val nickname: String) : MeshFrame()
+    data class Hello(val deviceId: String, val nickname: String, val avatarIcon: String = "") : MeshFrame()
     data class Ping(val ts: Long = System.currentTimeMillis()) : MeshFrame()
     data class Inventory(val items: List<InventoryItem>) : MeshFrame()
     data class Request(val messageIds: List<String>) : MeshFrame()
@@ -302,6 +311,7 @@ sealed class MeshFrame {
                 obj.put("f", "HELLO")
                 obj.put("did", deviceId)
                 obj.put("n", nickname)
+                if (avatarIcon.isNotBlank()) obj.put("ic", avatarIcon)
             }
             is Ping -> {
                 obj.put("f", "PING")
@@ -336,7 +346,8 @@ sealed class MeshFrame {
                 when (obj.optString("f")) {
                     "HELLO" -> Hello(
                         deviceId = obj.getString("did"),
-                        nickname = obj.optString("n", "สมาชิก")
+                        nickname = obj.optString("n", "สมาชิก"),
+                        avatarIcon = obj.optString("ic", "")
                     )
                     "PING" -> Ping(ts = obj.optLong("ts", System.currentTimeMillis()))
                     "INV" -> {

@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Offline-first SQLite message, family member, revoked-member & clear-chat watermark store (DB v4).
+ * Offline-first SQLite message, family member (with custom avatar icons), revoked-member & clear-chat store (DB v5).
  */
 class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -52,6 +52,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 group_id TEXT NOT NULL,
                 nickname TEXT NOT NULL,
                 last_seen_ms INTEGER NOT NULL,
+                avatar_icon TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (device_id, group_id)
             )
             """.trimIndent()
@@ -118,6 +119,12 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 """.trimIndent()
             )
         }
+        if (oldVersion < 5) {
+            try {
+                db.execSQL("ALTER TABLE $TABLE_MEMBERS ADD COLUMN avatar_icon TEXT NOT NULL DEFAULT ''")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun refresh(groupId: String) {
@@ -158,18 +165,37 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
-    fun upsertMember(groupId: String, deviceId: String, nickname: String) {
+    fun upsertMember(
+        groupId: String,
+        deviceId: String,
+        nickname: String,
+        avatarIcon: String? = null
+    ) {
         if (deviceId.isBlank()) return
         synchronized(lock) {
             if (isMemberRevoked(groupId, deviceId)) return
+            val effectiveIcon = avatarIcon ?: queryMemberIconLocked(groupId, deviceId)
             val cv = ContentValues().apply {
                 put("device_id", deviceId)
                 put("group_id", groupId)
                 put("nickname", nickname.ifBlank { "สมาชิก" })
                 put("last_seen_ms", System.currentTimeMillis())
+                put("avatar_icon", effectiveIcon)
             }
             writableDatabase.insertWithOnConflict(TABLE_MEMBERS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             _membersFlow.value = queryMembersForGroup(groupId)
+        }
+    }
+
+    private fun queryMemberIconLocked(groupId: String, deviceId: String): String {
+        readableDatabase.query(
+            TABLE_MEMBERS,
+            arrayOf("avatar_icon"),
+            "group_id = ? AND device_id = ?",
+            arrayOf(groupId, deviceId),
+            null, null, null
+        ).use { c ->
+            return if (c.moveToFirst()) c.getString(0).orEmpty() else ""
         }
     }
 
@@ -188,13 +214,16 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
             if (!isMine && packet.senderId.isNotBlank() &&
                 packet.type != PacketType.MEMBER_REMOVED &&
-                packet.type != PacketType.CLEAR_CHAT
+                packet.type != PacketType.CLEAR_CHAT &&
+                packet.type != PacketType.GROUP_RENAMED
             ) {
+                val effectiveIcon = packet.senderIcon ?: queryMemberIconLocked(packet.groupId, packet.senderId)
                 val mcv = ContentValues().apply {
                     put("device_id", packet.senderId)
                     put("group_id", packet.groupId)
                     put("nickname", packet.senderName.ifBlank { "สมาชิก" })
                     put("last_seen_ms", System.currentTimeMillis())
+                    put("avatar_icon", effectiveIcon)
                 }
                 writableDatabase.insertWithOnConflict(TABLE_MEMBERS, null, mcv, SQLiteDatabase.CONFLICT_REPLACE)
                 _membersFlow.value = queryMembersForGroup(packet.groupId)
@@ -205,7 +234,11 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             }
 
             // Prevent deleted pre-clear messages from ever resurrecting via Nostr/BLE/GNC sync
-            if (packet.type != PacketType.MEMBER_REMOVED && packet.type != PacketType.CLEAR_CHAT) {
+            val isControlPacket = packet.type == PacketType.MEMBER_REMOVED ||
+                packet.type == PacketType.CLEAR_CHAT ||
+                packet.type == PacketType.GROUP_RENAMED ||
+                packet.type == PacketType.PROFILE_UPDATE
+            if (!isControlPacket) {
                 val cutoffMs = getClearCutoffLocked(packet.groupId)
                 if (cutoffMs > 0L && packet.timestampMs <= cutoffMs) {
                     return false
@@ -450,7 +483,9 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             while (c.moveToNext()) {
                 val msg = parseRow(c) ?: continue
                 if (msg.packet.type != PacketType.MEMBER_REMOVED &&
-                    msg.packet.type != PacketType.CLEAR_CHAT
+                    msg.packet.type != PacketType.CLEAR_CHAT &&
+                    msg.packet.type != PacketType.GROUP_RENAMED &&
+                    msg.packet.type != PacketType.PROFILE_UPDATE
                 ) {
                     list.add(msg)
                 }
@@ -470,11 +505,13 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             "nickname ASC"
         ).use { c ->
             while (c.moveToNext()) {
+                val iconIdx = c.getColumnIndex("avatar_icon")
                 list.add(
                     FamilyMember(
                         deviceId = c.getString(c.getColumnIndexOrThrow("device_id")),
                         nickname = c.getString(c.getColumnIndexOrThrow("nickname")),
-                        lastSeenMs = c.getLong(c.getColumnIndexOrThrow("last_seen_ms"))
+                        lastSeenMs = c.getLong(c.getColumnIndexOrThrow("last_seen_ms")),
+                        avatarIcon = if (iconIdx >= 0) c.getString(iconIdx).orEmpty() else ""
                     )
                 )
             }
@@ -517,7 +554,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "baanlink_messages.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_MEMBERS = "members"
         private const val TABLE_REVOKED = "revoked_members"

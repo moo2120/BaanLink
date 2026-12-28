@@ -94,6 +94,49 @@ class FamilyPrefs(context: Context) {
         _configFlow.value = loadConfig()
     }
 
+    /**
+     * Updates the current user's personal avatar icon preset and immediately updates reactive UI state.
+     */
+    fun setAvatarIcon(iconKey: String): FamilyConfig? {
+        val clean = iconKey.trim()
+        prefs.edit().putString(KEY_AVATAR_ICON, clean).apply()
+        val cfg = loadConfig()
+        _configFlow.value = cfg
+        return cfg
+    }
+
+    /**
+     * Updates the family group display name locally (instant UI refresh via StateFlow, zero cold start).
+     */
+    fun updateFamilyName(newName: String, tsMs: Long = System.currentTimeMillis()): FamilyConfig? {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return currentConfig
+        prefs.edit()
+            .putString(KEY_FAMILY_NAME, clean)
+            .putLong(KEY_LAST_GROUP_RENAME_TS, tsMs)
+            .apply()
+        val cfg = loadConfig()
+        _configFlow.value = cfg
+        return cfg
+    }
+
+    /**
+     * Applies a remote Host Admin group rename ONLY if its timestamp is newer than our last applied rename
+     * so stale out-of-order Nostr/BLE history can never revert a newer group name.
+     */
+    fun applyRemoteGroupRename(newName: String, tsMs: Long): Boolean {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return false
+        val lastTs = prefs.getLong(KEY_LAST_GROUP_RENAME_TS, 0L)
+        if (tsMs <= lastTs) return false
+        prefs.edit()
+            .putString(KEY_FAMILY_NAME, clean)
+            .putLong(KEY_LAST_GROUP_RENAME_TS, tsMs)
+            .apply()
+        _configFlow.value = loadConfig()
+        return true
+    }
+
     private fun saveFamily(
         familyName: String,
         familyKeyBase64: String,
@@ -200,6 +243,7 @@ class FamilyPrefs(context: Context) {
             .remove(KEY_FAMILY_KEY)
             .remove(KEY_GROUP_ID)
             .remove(KEY_ADMIN_DEVICE_ID)
+            .remove(KEY_LAST_GROUP_RENAME_TS)
             .putBoolean(KEY_GRACEFUL_STOP, true)
             .putBoolean(KEY_UNEXPECTED_KILL, false)
             .apply()
@@ -221,6 +265,7 @@ class FamilyPrefs(context: Context) {
         val nostrPriv = prefs.getString(KEY_NOSTR_PRIV, null) ?: NostrCrypto.generatePrivateKeyHex()
         val name = prefs.getString(KEY_FAMILY_NAME, "วงครอบครัว") ?: "วงครอบครัว"
         val nickname = prefs.getString(KEY_NICKNAME, "สมาชิก") ?: "สมาชิก"
+        val avatarIcon = prefs.getString(KEY_AVATAR_ICON, "") ?: ""
         val batterySaver = prefs.getBoolean(KEY_BATTERY_SAVER, false)
         val alwaysActive = prefs.getBoolean(KEY_ALWAYS_ACTIVE_STANDBY, true)
         val darkMode = prefs.getBoolean(KEY_DARK_MODE, false)
@@ -232,6 +277,7 @@ class FamilyPrefs(context: Context) {
             groupId = groupId,
             deviceId = deviceId,
             nickname = nickname,
+            avatarIcon = avatarIcon,
             adminDeviceId = adminDeviceId,
             nostrPrivKeyHex = nostrPriv,
             relays = getRelays(),
@@ -249,6 +295,8 @@ class FamilyPrefs(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_ADMIN_DEVICE_ID = "admin_device_id"
         private const val KEY_NICKNAME = "nickname"
+        private const val KEY_AVATAR_ICON = "avatar_icon"
+        private const val KEY_LAST_GROUP_RENAME_TS = "last_group_rename_ts"
         private const val KEY_NOSTR_PRIV = "nostr_priv"
         private const val KEY_RELAYS = "relays"
         private const val KEY_BATTERY_SAVER = "battery_saver"
