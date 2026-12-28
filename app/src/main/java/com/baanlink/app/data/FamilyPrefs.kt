@@ -24,8 +24,17 @@ class FamilyPrefs(context: Context) {
     )
     val fontPresetFlow: StateFlow<AppFontScalePreset> = _fontPresetFlow.asStateFlow()
 
+    private val _oemWizardCompletedFlow = MutableStateFlow(prefs.getBoolean(KEY_OEM_WIZARD_DONE, false))
+    val oemWizardCompletedFlow: StateFlow<Boolean> = _oemWizardCompletedFlow.asStateFlow()
+
+    private val _wasUnexpectedlyKilledFlow = MutableStateFlow(prefs.getBoolean(KEY_UNEXPECTED_KILL, false))
+    val wasUnexpectedlyKilledFlow: StateFlow<Boolean> = _wasUnexpectedlyKilledFlow.asStateFlow()
+
     val currentConfig: FamilyConfig?
         get() = _configFlow.value
+
+    val isAlwaysActiveStandby: Boolean
+        get() = prefs.getBoolean(KEY_ALWAYS_ACTIVE_STANDBY, true)
 
     fun createNewFamily(familyName: String, nickname: String): FamilyConfig {
         val deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString()
@@ -130,6 +139,52 @@ class FamilyPrefs(context: Context) {
         _configFlow.value = loadConfig()
     }
 
+    fun setAlwaysActiveStandby(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_ALWAYS_ACTIVE_STANDBY, enabled)
+            .putBoolean(KEY_GRACEFUL_STOP, !enabled)
+            .apply()
+        if (!enabled) {
+            clearUnexpectedKillWarning()
+        }
+        _configFlow.value = loadConfig()
+    }
+
+    fun markOemWizardCompleted() {
+        prefs.edit().putBoolean(KEY_OEM_WIZARD_DONE, true).apply()
+        _oemWizardCompletedFlow.value = true
+    }
+
+    fun recordServiceHeartbeat(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit()
+            .putLong(KEY_LAST_SERVICE_HEARTBEAT, nowMs)
+            .putBoolean(KEY_GRACEFUL_STOP, false)
+            .apply()
+    }
+
+    fun markGracefulStop() {
+        prefs.edit().putBoolean(KEY_GRACEFUL_STOP, true).apply()
+    }
+
+    /**
+     * Checks on cold app launch whether the OS forcibly terminated our background service
+     * while Always-Active Standby was enabled (heartbeat stale > 4 min without graceful stop).
+     */
+    fun evaluateUnexpectedKillOnLaunch(serviceAlreadyRunning: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        if (serviceAlreadyRunning || currentConfig == null || !isAlwaysActiveStandby) return
+        val lastBeat = prefs.getLong(KEY_LAST_SERVICE_HEARTBEAT, 0L)
+        val graceful = prefs.getBoolean(KEY_GRACEFUL_STOP, true)
+        if (!graceful && lastBeat > 0L && (nowMs - lastBeat) > UNEXPECTED_KILL_THRESHOLD_MS) {
+            prefs.edit().putBoolean(KEY_UNEXPECTED_KILL, true).apply()
+            _wasUnexpectedlyKilledFlow.value = true
+        }
+    }
+
+    fun clearUnexpectedKillWarning() {
+        prefs.edit().putBoolean(KEY_UNEXPECTED_KILL, false).apply()
+        _wasUnexpectedlyKilledFlow.value = false
+    }
+
     fun updateRelays(relays: List<String>) {
         val cleaned = relays.map { it.trim() }
             .filter { it.startsWith("wss://") || it.startsWith("ws://") }
@@ -145,7 +200,10 @@ class FamilyPrefs(context: Context) {
             .remove(KEY_FAMILY_KEY)
             .remove(KEY_GROUP_ID)
             .remove(KEY_ADMIN_DEVICE_ID)
+            .putBoolean(KEY_GRACEFUL_STOP, true)
+            .putBoolean(KEY_UNEXPECTED_KILL, false)
             .apply()
+        _wasUnexpectedlyKilledFlow.value = false
         _configFlow.value = null
     }
 
@@ -164,6 +222,7 @@ class FamilyPrefs(context: Context) {
         val name = prefs.getString(KEY_FAMILY_NAME, "วงครอบครัว") ?: "วงครอบครัว"
         val nickname = prefs.getString(KEY_NICKNAME, "สมาชิก") ?: "สมาชิก"
         val batterySaver = prefs.getBoolean(KEY_BATTERY_SAVER, false)
+        val alwaysActive = prefs.getBoolean(KEY_ALWAYS_ACTIVE_STANDBY, true)
         val darkMode = prefs.getBoolean(KEY_DARK_MODE, false)
         val fontPreset = AppFontScalePreset.fromName(prefs.getString(KEY_FONT_PRESET, null))
 
@@ -177,6 +236,7 @@ class FamilyPrefs(context: Context) {
             nostrPrivKeyHex = nostrPriv,
             relays = getRelays(),
             batterySaverMode = batterySaver,
+            alwaysActiveStandby = alwaysActive,
             darkMode = darkMode,
             fontScalePreset = fontPreset
         )
@@ -192,8 +252,14 @@ class FamilyPrefs(context: Context) {
         private const val KEY_NOSTR_PRIV = "nostr_priv"
         private const val KEY_RELAYS = "relays"
         private const val KEY_BATTERY_SAVER = "battery_saver"
+        private const val KEY_ALWAYS_ACTIVE_STANDBY = "always_active_standby"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_FONT_PRESET = "font_preset"
+        private const val KEY_OEM_WIZARD_DONE = "oem_wizard_done"
+        private const val KEY_LAST_SERVICE_HEARTBEAT = "last_service_heartbeat"
+        private const val KEY_GRACEFUL_STOP = "graceful_stop"
+        private const val KEY_UNEXPECTED_KILL = "unexpected_kill"
+        private const val UNEXPECTED_KILL_THRESHOLD_MS = 4 * 60_000L
 
         val DEFAULT_RELAYS = listOf(
             "wss://relay.damus.io",

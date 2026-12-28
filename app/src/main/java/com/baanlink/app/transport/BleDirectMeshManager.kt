@@ -153,6 +153,49 @@ class BleDirectMeshManager(
     }
 
     /**
+     * Registers an OS-managed PendingIntent BLE scan filtered strictly to this family's Service UUID.
+     * Even if OEM power managers suspend/kill our process, the Bluetooth chip continues listening
+     * in hardware and wakes BleWakeReceiver whenever a nearby family device advertises.
+     */
+    fun armHardwareWakeScan(config: FamilyConfig) {
+        val bt = adapter ?: return
+        if (!bt.isEnabled) return
+        val scanner = bt.bluetoothLeScanner ?: return
+        try {
+            val filter = ScanFilter.Builder()
+                .setServiceUuid(ParcelUuid(config.bleServiceUuid))
+                .build()
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH)
+                .setMatchMode(ScanSettings.MATCH_MODE_STICKY)
+                .build()
+            scanner.startScan(listOf(filter), settings, buildHardwareWakePendingIntent())
+        } catch (e: Exception) {
+            Log.d(TAG, "Hardware BLE wake scan skipped: ${e.message}")
+        }
+    }
+
+    fun disarmHardwareWakeScan() {
+        val bt = adapter ?: return
+        val scanner = bt.bluetoothLeScanner ?: return
+        try {
+            scanner.stopScan(buildHardwareWakePendingIntent())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildHardwareWakePendingIntent(): android.app.PendingIntent {
+        val intent = Intent(context, com.baanlink.app.service.BleWakeReceiver::class.java)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+        } else {
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return android.app.PendingIntent.getBroadcast(context, 4102, intent, flags)
+    }
+
+    /**
      * Switches between fast foreground discovery (BALANCED) and ultra-low-power background standby (LOW_POWER).
      */
     fun setBackgroundMode(inBackground: Boolean) {
@@ -167,6 +210,7 @@ class BleDirectMeshManager(
             restartScanSafely(cfg, bt)
             if (inBackground) {
                 setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                if (cfg.alwaysActiveStandby) armHardwareWakeScan(cfg)
                 _status.value = "BLE โหมดประหยัดไฟ (พร้อมรับ ว.2 + SOS)"
             } else {
                 _status.value = "BLE พร้อมทำงาน (ค้นหาอัตโนมัติ)"

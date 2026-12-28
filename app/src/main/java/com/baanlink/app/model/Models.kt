@@ -52,6 +52,7 @@ data class FamilyConfig(
     val nostrPrivKeyHex: String,
     val relays: List<String>,
     val batterySaverMode: Boolean,
+    val alwaysActiveStandby: Boolean = true,
     val darkMode: Boolean = false,
     val fontScalePreset: AppFontScalePreset = AppFontScalePreset.NORMAL
 ) {
@@ -68,13 +69,30 @@ data class FamilyConfig(
         get() = UUID.nameUUIDFromBytes("baanlink-ble-v1:$groupId".toByteArray(StandardCharsets.UTF_8))
 }
 
+enum class MemberOnlineStatus {
+    NEARBY,
+    INTERNET,
+    OFFLINE
+}
+
 data class FamilyMember(
     val deviceId: String,
     val nickname: String,
     val lastSeenMs: Long,
     val isNearbyOnline: Boolean = false,
+    val isInternetOnline: Boolean = false,
     val transportLabel: String? = null
-)
+) {
+    val onlineStatus: MemberOnlineStatus
+        get() = when {
+            isNearbyOnline -> MemberOnlineStatus.NEARBY
+            isInternetOnline -> MemberOnlineStatus.INTERNET
+            else -> MemberOnlineStatus.OFFLINE
+        }
+
+    val isOnlineAny: Boolean
+        get() = isNearbyOnline || isInternetOnline
+}
 
 data class FamilyPacket(
     val messageId: String,
@@ -230,7 +248,11 @@ data class RadioHealth(
     val batteryUnrestricted: Boolean,
     val isBackgroundPowerMode: Boolean,
     val gncStatus: String,
-    val bleStatus: String
+    val bleStatus: String,
+    val alwaysActiveStandby: Boolean = true,
+    val wasUnexpectedlyKilled: Boolean = false,
+    val oemBrandName: String = "",
+    val needsOemBackgroundSetup: Boolean = false
 )
 
 data class AppUpdateInfo(

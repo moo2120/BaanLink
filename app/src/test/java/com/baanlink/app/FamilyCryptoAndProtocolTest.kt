@@ -219,4 +219,46 @@ class FamilyCryptoAndProtocolTest {
         assertEquals("emergency-comm-v1.0.1", parsed.tagName)
         assertTrue(parsed.apkDownloadUrl.endsWith("BaanLink-v1.0.1.apk"))
     }
+
+    @Test
+    fun oemStandbyProfileDetectionCoversThailandBrands() {
+        val honor = com.baanlink.app.service.OemPowerHelper.detectProfile("HONOR", "HONOR")
+        assertEquals(com.baanlink.app.service.OemVendor.HONOR, honor.vendor)
+        assertTrue(honor.needsExtraOemStep)
+
+        val xiaomi = com.baanlink.app.service.OemPowerHelper.detectProfile("Xiaomi", "Redmi")
+        assertEquals(com.baanlink.app.service.OemVendor.XIAOMI, xiaomi.vendor)
+        assertTrue(xiaomi.needsExtraOemStep)
+
+        val oppo = com.baanlink.app.service.OemPowerHelper.detectProfile("OPPO", "realme")
+        assertEquals(com.baanlink.app.service.OemVendor.OPPO_REALME_ONEPLUS, oppo.vendor)
+        assertTrue(oppo.needsExtraOemStep)
+
+        val vivo = com.baanlink.app.service.OemPowerHelper.detectProfile("vivo", "iQOO")
+        assertEquals(com.baanlink.app.service.OemVendor.VIVO, vivo.vendor)
+        assertTrue(vivo.needsExtraOemStep)
+
+        val samsung = com.baanlink.app.service.OemPowerHelper.detectProfile("samsung", "samsung")
+        assertEquals(com.baanlink.app.service.OemVendor.SAMSUNG, samsung.vendor)
+        assertTrue(samsung.needsExtraOemStep)
+
+        val pixel = com.baanlink.app.service.OemPowerHelper.detectProfile("Google", "google")
+        assertEquals(com.baanlink.app.service.OemVendor.STANDARD_ANDROID, pixel.vendor)
+        assertFalse(pixel.needsExtraOemStep)
+    }
+
+    @Test
+    fun memberDualLayerOnlineStatusPrioritizesNearbyOverInternet() {
+        val nearby = com.baanlink.app.model.FamilyMember("d1", "พ่อ", 1000L, isNearbyOnline = true, isInternetOnline = true)
+        assertEquals(com.baanlink.app.model.MemberOnlineStatus.NEARBY, nearby.onlineStatus)
+        assertTrue(nearby.isOnlineAny)
+
+        val internetOnly = com.baanlink.app.model.FamilyMember("d2", "แม่", 1000L, isNearbyOnline = false, isInternetOnline = true)
+        assertEquals(com.baanlink.app.model.MemberOnlineStatus.INTERNET, internetOnly.onlineStatus)
+        assertTrue(internetOnly.isOnlineAny)
+
+        val offline = com.baanlink.app.model.FamilyMember("d3", "น้อง", 1000L, isNearbyOnline = false, isInternetOnline = false)
+        assertEquals(com.baanlink.app.model.MemberOnlineStatus.OFFLINE, offline.onlineStatus)
+        assertFalse(offline.isOnlineAny)
+    }
 }

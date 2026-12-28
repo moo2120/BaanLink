@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.baanlink.app.model.MemberOnlineStatus
 import com.baanlink.app.ui.theme.BaanTheme
 import com.baanlink.app.ui.theme.EmilMotion
 import java.text.SimpleDateFormat
@@ -80,7 +81,8 @@ fun TactileCard(
 fun MemberAvatar(
     name: String,
     size: Dp = 32.dp,
-    isOnline: Boolean? = null
+    isOnline: Boolean? = null,
+    onlineStatus: MemberOnlineStatus? = null
 ) {
     val colors = BaanTheme.colors
     val palette = listOf(
@@ -94,6 +96,9 @@ fun MemberAvatar(
     val bg = palette[(name.hashCode() and 0x7FFFFFFF) % palette.size]
     val initial = name.trim().firstOrNull()?.uppercase() ?: "ส"
     val dotSize = (size.value * 0.34f).coerceIn(8f, 11f).dp
+    val effectiveStatus = onlineStatus ?: isOnline?.let {
+        if (it) MemberOnlineStatus.NEARBY else MemberOnlineStatus.OFFLINE
+    }
 
     Box(modifier = Modifier.size(size)) {
         Box(
@@ -110,17 +115,19 @@ fun MemberAvatar(
                 fontSize = (size.value * 0.42f).sp
             )
         }
-        if (isOnline != null) {
+        if (effectiveStatus != null) {
+            val dotColor = when (effectiveStatus) {
+                MemberOnlineStatus.NEARBY -> colors.safeGreen
+                MemberOnlineStatus.INTERNET -> colors.nostrBlue
+                MemberOnlineStatus.OFFLINE -> Color(0xFF9CA3AF)
+            }
             Box(
                 modifier = Modifier
                     .size(dotSize)
                     .align(Alignment.BottomEnd)
                     .background(colors.surface, CircleShape)
                     .padding(1.5.dp)
-                    .background(
-                        if (isOnline) colors.safeGreen else Color(0xFF9CA3AF),
-                        CircleShape
-                    )
+                    .background(dotColor, CircleShape)
             )
         }
     }

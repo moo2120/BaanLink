@@ -109,6 +109,8 @@ fun NetworkSettingsSheet(
     onRotateFamilyKey: () -> Unit,
     onSelectDirectChat: (String) -> Unit,
     onRequestBatteryExemption: () -> Unit,
+    onOpenOemStandbyWizard: () -> Unit,
+    onSetAlwaysActiveStandby: (Boolean) -> Unit,
     onSetBatterySaver: (Boolean) -> Unit,
     onUpdateRelays: (String) -> Unit,
     onReconnectAll: () -> Unit,
@@ -273,7 +275,7 @@ fun NetworkSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                MemberAvatar(member.nickname, size = 30.dp, isOnline = member.isNearbyOnline)
+                                MemberAvatar(member.nickname, size = 30.dp, onlineStatus = member.onlineStatus)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -283,10 +285,18 @@ fun NetworkSettingsSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val (statusLabel, statusColor) = when (member.onlineStatus) {
+                                        com.baanlink.app.model.MemberOnlineStatus.NEARBY ->
+                                            "อยู่ใกล้ตัว (${member.transportLabel ?: "BLE"})" to colors.safeGreen
+                                        com.baanlink.app.model.MemberOnlineStatus.INTERNET ->
+                                            "ออนไลน์ผ่านอินเทอร์เน็ต" to colors.nostrBlue
+                                        com.baanlink.app.model.MemberOnlineStatus.OFFLINE ->
+                                            "ออฟไลน์ • ล่าสุด ${formatSmartThaiTime(member.lastSeenMs)}" to colors.textSecondary
+                                    }
                                     Text(
-                                        text = if (member.isNearbyOnline) "อยู่ใกล้ตัว (${member.transportLabel ?: "BLE"})" else "ออนไลน์ / รอซิงก์",
+                                        text = statusLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (member.isNearbyOnline) colors.safeGreen else colors.textSecondary,
+                                        color = statusColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -467,6 +477,30 @@ fun NetworkSettingsSheet(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "เฝ้ารับสัญญาณตลอดเวลา (Standby)",
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            if (config.alwaysActiveStandby)
+                                "เปิดเป็นค่าเริ่มต้น • ปลุกตัวเองอัตโนมัติหลังรีสตาร์ทหรือพับแอป"
+                            else
+                                "ปิดอยู่ • จะรับส่งเฉพาะตอนเปิดหน้าแอปเท่านั้น",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Switch(checked = config.alwaysActiveStandby, onCheckedChange = onSetAlwaysActiveStandby)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
                 if (!radioHealth.batteryUnrestricted) {
                     Button(
                         onClick = onRequestBatteryExemption,
@@ -475,14 +509,35 @@ fun NetworkSettingsSheet(
                             .heightIn(min = 46.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("เปิดสิทธิ์รับวิทยุ ว.2 ตอนปิดหน้าจอ", fontWeight = FontWeight.Bold)
+                        Text("1. อนุญาตทำงานเบื้องหลัง (Android)", fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Text(
-                        text = "✓ เปิดสิทธิ์รับวิทยุ ว.2 ตอนปิดหน้าจอเรียบร้อยแล้ว",
+                        text = "✓ อนุญาตทำงานเบื้องหลัง (Android) เรียบร้อยแล้ว",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.safeGreen,
                         fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenOemStandbyWizard()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (radioHealth.needsOemBackgroundSetup)
+                            "ตั้งค่ากันแอปหลับเฉพาะรุ่น (${radioHealth.oemBrandName})"
+                        else
+                            "คู่มือตั้งค่ากันแอปหลับของเครื่องนี้",
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
                     )
                 }
 

@@ -85,6 +85,21 @@ class NostrRelayClient(
     }
 
     /**
+     * Immediately retries any currently disconnected relays (e.g., on network change or resume).
+     */
+    fun ensureConnected() {
+        val cfg = activeConfig ?: return
+        if (!running) return
+        for (url in cfg.relays) {
+            val st = statusMap[url]
+            if (st == null || (!st.connected && sockets[url] == null)) {
+                reconnectJobs[url]?.cancel()
+                connectRelay(url, cfg, attempt = 0)
+            }
+        }
+    }
+
+    /**
      * Publishes an AES-256-GCM encrypted FamilyPacket envelope to all connected Nostr relays.
      * Returns true if queued to at least one connected relay.
      */

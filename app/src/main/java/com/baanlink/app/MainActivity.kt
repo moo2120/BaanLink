@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                 val peers by viewModel.peers.collectAsState()
                 val relays by viewModel.relayStatuses.collectAsState()
                 val radioHealth by viewModel.radioHealth.collectAsState()
+                val oemWizardCompleted by viewModel.oemWizardCompleted.collectAsState()
                 val updateState by viewModel.updateState.collectAsState()
                 val isRecording by viewModel.isRecordingVoice.collectAsState()
                 val recordingSec by viewModel.recordingSeconds.collectAsState()
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
                         peers = peers,
                         relays = relays,
                         radioHealth = radioHealth,
+                        oemWizardCompleted = oemWizardCompleted,
                         updateState = updateState,
                         isRecordingVoice = isRecording,
                         recordingSeconds = recordingSec,
@@ -155,6 +157,12 @@ class MainActivity : ComponentActivity() {
                             permissionLauncher.launch(requiredRuntimePermissions().toTypedArray())
                         },
                         onRequestBatteryExemption = ::requestIgnoreBatteryOptimizations,
+                        onOpenOemStandbySettings = {
+                            com.baanlink.app.service.OemPowerHelper.openOemStandbySettings(this@MainActivity)
+                        },
+                        onCompleteOemWizard = viewModel::markOemWizardCompleted,
+                        onDismissKillWarning = viewModel::clearUnexpectedKillWarning,
+                        onSetAlwaysActiveStandby = viewModel::setAlwaysActiveStandby,
                         onSelectChannel = viewModel::selectChannel,
                         onSendText = viewModel::sendText,
                         onSendSafe = { viewModel.sendSafeCheckIn() },

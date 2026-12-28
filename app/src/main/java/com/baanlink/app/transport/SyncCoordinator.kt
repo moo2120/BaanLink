@@ -20,6 +20,7 @@ import com.baanlink.app.model.PttAudioPacket
 import com.baanlink.app.model.RadioHealth
 import com.baanlink.app.model.RelayStatus
 import com.baanlink.app.model.StoredMessage
+import com.baanlink.app.service.OemPowerHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -41,8 +43,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Ultra-Low-Power Triple-Transport Coordinator:
  * - Foreground: BLE BALANCED + GNC (when Wi-Fi ON) + Nostr + Full Media Sync
- * - Background: BLE Hardware-Filtered LOW_POWER (GNC pauses after 60s), receives Walkie-Talkie + SOS
- *   immediately, and DEFERS heavy IMAGE transfers until the user opens the app!
+ * - Background: BLE Hardware-Filtered LOW_POWER + PendingIntent Hardware Wake + Nostr Heartbeat
+ *   (GNC pauses after 60s), receives Walkie-Talkie + SOS immediately, and DEFERS heavy IMAGE transfers!
  */
 class SyncCoordinator(
     private val context: Context,
@@ -63,7 +65,12 @@ class SyncCoordinator(
     private val _isBackgroundPowerMode = MutableStateFlow(false)
     val isBackgroundPowerMode: StateFlow<Boolean> = _isBackgroundPowerMode.asStateFlow()
 
+    private val _nostrLastSeenByDevice = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _presenceTick = MutableStateFlow(System.currentTimeMillis())
+    private val _healthTick = MutableStateFlow(0L)
+
     private var backgroundPauseJob: Job? = null
+    private var presenceLoopJob: Job? = null
 
     val walkieTalkie = WalkieTalkieEngine(context, scope)
 
@@ -89,6 +96,7 @@ class SyncCoordinator(
     )
 
     private val seenPttChunks = ConcurrentHashMap<String, Long>()
+    private val oemProfile = OemPowerHelper.currentDeviceProfile()
 
     val messages: StateFlow<List<StoredMessage>> = db.messagesFlow
     val relayStatuses: StateFlow<List<RelayStatus>> = nostrClient.relayStatuses
@@ -109,27 +117,50 @@ class SyncCoordinator(
         merged.sortedWith(compareByDescending<PeerInfo> { it.connected }.thenBy { it.displayName })
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val familyMembers: StateFlow<List<FamilyMember>> = combine(db.membersFlow, peers) { stored, livePeers ->
+    val familyMembers: StateFlow<List<FamilyMember>> = combine(
+        db.membersFlow,
+        peers,
+        _nostrLastSeenByDevice,
+        _presenceTick
+    ) { stored, livePeers, nostrSeenMap, nowMs ->
         val myId = prefs.currentConfig?.deviceId
         val liveByDeviceId = livePeers.filter { it.connected && it.deviceId != null }
             .associateBy { it.deviceId!! }
 
         stored.filter { it.deviceId != myId }.map { m ->
             val live = liveByDeviceId[m.deviceId]
+            val nostrTs = nostrSeenMap[m.deviceId]
+            val onlineViaNostr = nostrTs != null && (nowMs - nostrTs) <= NOSTR_ONLINE_WINDOW_MS
             m.copy(
                 isNearbyOnline = live != null,
-                transportLabel = live?.transport
+                isInternetOnline = onlineViaNostr,
+                transportLabel = live?.transport ?: if (onlineViaNostr) "Internet" else null
             )
-        }.sortedWith(compareByDescending<FamilyMember> { it.isNearbyOnline }.thenBy { it.nickname })
+        }.sortedWith(
+            compareByDescending<FamilyMember> { it.isNearbyOnline }
+                .thenByDescending { it.isInternetOnline }
+                .thenBy { it.nickname }
+        )
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val radioHealth: StateFlow<RadioHealth> = combine(
-        nearbyMesh.status,
-        bleMesh.status,
-        _isBackgroundPowerMode
-    ) { gncSt, bleSt, bgMode ->
-        buildRadioHealth(gncSt, bleSt, bgMode)
-    }.stateIn(scope, SharingStarted.Eagerly, buildRadioHealth("รอเริ่ม", "รอเริ่ม", false))
+        combine(nearbyMesh.status, bleMesh.status, _isBackgroundPowerMode) { gnc, ble, bg -> Triple(gnc, ble, bg) },
+        prefs.wasUnexpectedlyKilledFlow,
+        prefs.configFlow,
+        _healthTick
+    ) { (gncSt, bleSt, bgMode), killed, cfg, _ ->
+        buildRadioHealth(
+            gncSt = gncSt,
+            bleSt = bleSt,
+            bgMode = bgMode,
+            alwaysActive = cfg?.alwaysActiveStandby ?: true,
+            wasKilled = killed
+        )
+    }.stateIn(
+        scope,
+        SharingStarted.Eagerly,
+        buildRadioHealth("รอเริ่ม", "รอเริ่ม", false, alwaysActive = true, wasKilled = false)
+    )
 
     val isTransmittingPtt: StateFlow<Boolean> = walkieTalkie.isTransmitting
     val pttAudioLevel: StateFlow<Float> = walkieTalkie.txAudioLevel
@@ -152,9 +183,11 @@ class SyncCoordinator(
             bleMesh.setBackgroundMode(false)
             bleMesh.ensureHealthy()
             nearbyMesh.resumeForForeground()
+            nostrClient.ensureConnected()
 
-            // Immediately sync any deferred images & missed messages now that the user opened the app!
+            // Immediately publish live presence & sync any deferred images / missed messages
             scope.launch {
+                publishNostrPresenceNow(cfg)
                 val inv = MeshFrame.Inventory(db.getRecentInventoryItems(cfg.groupId))
                 bleMesh.broadcastFrame(inv)
                 nearbyMesh.broadcastFrame(inv)
@@ -167,7 +200,7 @@ class SyncCoordinator(
                 }
             }
         } else {
-            // Switch BLE to hardware-filtered LOW_POWER immediately
+            // Switch BLE to hardware-filtered LOW_POWER + PendingIntent wake immediately
             bleMesh.setBackgroundMode(true)
             _isBackgroundPowerMode.value = true
             // Grace period 60s before pausing GNC so ongoing foreground image transfer can finish
@@ -182,14 +215,17 @@ class SyncCoordinator(
     }
 
     fun ensureMeshHealthy() {
+        _healthTick.value = System.currentTimeMillis()
         if (prefs.currentConfig == null) return
         if (startedGroupId == null) {
             startIfConfigured(forceRestart = true)
         } else {
             bleMesh.ensureHealthy()
+            nostrClient.ensureConnected()
             if (_isAppInForeground.value) {
                 nearbyMesh.resumeForForeground()
             }
+            _presenceTick.value = System.currentTimeMillis()
         }
     }
 
@@ -197,6 +233,7 @@ class SyncCoordinator(
         val cfg = prefs.currentConfig ?: return
         if (!forceRestart && startedGroupId == cfg.groupId) {
             bleMesh.ensureHealthy()
+            nostrClient.ensureConnected()
             return
         }
         startedGroupId = cfg.groupId
@@ -204,6 +241,7 @@ class SyncCoordinator(
         bleMesh.start(cfg)
         nearbyMesh.start(cfg)
         nostrClient.start(cfg)
+        startNostrPresenceLoop()
         if (!_isAppInForeground.value) {
             bleMesh.setBackgroundMode(true)
         }
@@ -212,6 +250,8 @@ class SyncCoordinator(
     fun stop() {
         startedGroupId = null
         backgroundPauseJob?.cancel()
+        presenceLoopJob?.cancel()
+        presenceLoopJob = null
         walkieTalkie.stopTransmit()
         bleMesh.stop()
         nearbyMesh.stop()
@@ -506,6 +546,10 @@ class SyncCoordinator(
         val fromNostr = !fromGnc && !fromBle
         val isMine = packet.senderId == cfg.deviceId
 
+        if (fromNostr && !isMine && packet.senderId.isNotBlank()) {
+            recordNostrPresence(packet.senderId, packet.timestampMs)
+        }
+
         val isNew = if (packet.type == PacketType.MEMBER_REMOVED) {
             true
         } else {
@@ -553,16 +597,7 @@ class SyncCoordinator(
     private fun onNostrConnected() {
         val cfg = prefs.currentConfig ?: return
         scope.launch {
-            val presencePacket = FamilyPacket(
-                messageId = "presence_${cfg.deviceId}_${System.currentTimeMillis() / 3_600_000L}",
-                groupId = cfg.groupId,
-                senderId = cfg.deviceId,
-                senderName = cfg.nickname,
-                type = PacketType.PRESENCE,
-                timestampMs = System.currentTimeMillis()
-            )
-            val presenceEnv = FamilyCrypto.encryptPacket(presencePacket, cfg.familyKeyBase64)
-            nostrClient.publishEncryptedEnvelope(presencePacket.messageId, presenceEnv)
+            publishNostrPresenceNow(cfg)
 
             val pending = db.getPendingNostrMessages(
                 groupId = cfg.groupId,
@@ -575,7 +610,63 @@ class SyncCoordinator(
         }
     }
 
-    private fun buildRadioHealth(gncSt: String, bleSt: String, bgMode: Boolean): RadioHealth {
+    private fun recordNostrPresence(deviceId: String, packetTimestampMs: Long) {
+        val now = System.currentTimeMillis()
+        val effectiveTs = minOf(packetTimestampMs, now)
+        if (now - effectiveTs > NOSTR_ONLINE_WINDOW_MS) return
+        val current = _nostrLastSeenByDevice.value
+        val prev = current[deviceId] ?: 0L
+        if (effectiveTs > prev) {
+            _nostrLastSeenByDevice.value = current + (deviceId to effectiveTs)
+            _presenceTick.value = now
+        }
+    }
+
+    private fun publishNostrPresenceNow(cfg: FamilyConfig) {
+        if (!nostrClient.hasConnectedRelay) return
+        // NIP-78 replaceable event keyed by stable deviceId so relays keep only 1 latest heartbeat per device
+        val presencePacket = FamilyPacket(
+            messageId = "presence_${cfg.deviceId}",
+            groupId = cfg.groupId,
+            senderId = cfg.deviceId,
+            senderName = cfg.nickname,
+            type = PacketType.PRESENCE,
+            timestampMs = System.currentTimeMillis()
+        )
+        val presenceEnv = FamilyCrypto.encryptPacket(presencePacket, cfg.familyKeyBase64)
+        nostrClient.publishEncryptedEnvelope(presencePacket.messageId, presenceEnv)
+    }
+
+    private fun startNostrPresenceLoop() {
+        presenceLoopJob?.cancel()
+        presenceLoopJob = scope.launch {
+            var minutesElapsed = 0
+            while (isActive && startedGroupId != null) {
+                delay(60_000L)
+                if (startedGroupId == null) break
+                minutesElapsed++
+                _presenceTick.value = System.currentTimeMillis()
+
+                val cfg = prefs.currentConfig ?: continue
+                val heartbeatPeriodMin = if (_isAppInForeground.value) 2 else 3
+                if (minutesElapsed % heartbeatPeriodMin == 0) {
+                    if (nostrClient.hasConnectedRelay) {
+                        publishNostrPresenceNow(cfg)
+                    } else {
+                        nostrClient.ensureConnected()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildRadioHealth(
+        gncSt: String,
+        bleSt: String,
+        bgMode: Boolean,
+        alwaysActive: Boolean,
+        wasKilled: Boolean
+    ): RadioHealth {
         val btOn = try {
             (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled == true
         } catch (_: Exception) {
@@ -606,7 +697,15 @@ class SyncCoordinator(
             batteryUnrestricted = batteryUnrestricted,
             isBackgroundPowerMode = bgMode,
             gncStatus = gncSt,
-            bleStatus = bleSt
+            bleStatus = bleSt,
+            alwaysActiveStandby = alwaysActive,
+            wasUnexpectedlyKilled = wasKilled,
+            oemBrandName = oemProfile.brandDisplayName,
+            needsOemBackgroundSetup = oemProfile.needsExtraOemStep
         )
+    }
+
+    companion object {
+        private const val NOSTR_ONLINE_WINDOW_MS = 6 * 60_000L
     }
 }

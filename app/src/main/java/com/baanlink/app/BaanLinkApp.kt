@@ -6,6 +6,7 @@ import android.os.Bundle
 import com.baanlink.app.data.FamilyPrefs
 import com.baanlink.app.data.MessageDatabase
 import com.baanlink.app.service.AppUpdateManager
+import com.baanlink.app.service.MeshForegroundService
 import com.baanlink.app.transport.SyncCoordinator
 
 class BaanLinkApp : Application() {
@@ -27,6 +28,8 @@ class BaanLinkApp : Application() {
         syncCoordinator = SyncCoordinator(this, familyPrefs, messageDatabase)
         updateManager = AppUpdateManager(this)
 
+        familyPrefs.evaluateUnexpectedKillOnLaunch(serviceAlreadyRunning = MeshForegroundService.isRunning)
+
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 startedActivities++
@@ -39,6 +42,10 @@ class BaanLinkApp : Application() {
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
                 if (startedActivities == 0) {
                     syncCoordinator.setAppInForeground(false)
+                    // If user manually turned OFF Always-Active Standby, stop background service cleanly
+                    if (!familyPrefs.isAlwaysActiveStandby) {
+                        MeshForegroundService.stop(this@BaanLinkApp)
+                    }
                 }
             }
 

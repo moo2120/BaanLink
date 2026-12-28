@@ -151,6 +151,7 @@ fun HomeScreen(
     peers: List<PeerInfo>,
     relays: List<RelayStatus>,
     radioHealth: RadioHealth,
+    oemWizardCompleted: Boolean,
     updateState: UpdateCheckState,
     isRecordingVoice: Boolean,
     recordingSeconds: Int,
@@ -171,6 +172,10 @@ fun HomeScreen(
     onRotateFamilyKey: () -> Unit,
     onRequestPermissions: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
+    onOpenOemStandbySettings: () -> Unit,
+    onCompleteOemWizard: () -> Unit,
+    onDismissKillWarning: () -> Unit,
+    onSetAlwaysActiveStandby: (Boolean) -> Unit,
     onSelectChannel: (String?) -> Unit,
     onSendText: (String) -> Unit,
     onSendSafe: () -> Unit,
@@ -201,9 +206,21 @@ fun HomeScreen(
 
     var activeTab by remember { mutableStateOf(MainTab.CHAT) }
     var showSettings by remember { mutableStateOf(false) }
+    var showOemWizard by remember { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
     var sosNote by remember { mutableStateOf("") }
     var fullscreenImageBase64 by remember { mutableStateOf<String?>(null) }
+
+    // First-run OEM Smart Setup Wizard: auto-prompt once after runtime permissions are granted
+    LaunchedEffect(oemWizardCompleted, missingPermissions, config.alwaysActiveStandby) {
+        if (!oemWizardCompleted &&
+            !missingPermissions &&
+            config.alwaysActiveStandby &&
+            (!radioHealth.batteryUnrestricted || radioHealth.needsOemBackgroundSetup)
+        ) {
+            showOemWizard = true
+        }
+    }
 
     val connectedPeers = peers.count { it.connected }
     val connectedRelays = relays.count { it.connected }
@@ -211,7 +228,8 @@ fun HomeScreen(
     val hasSettingsAttention =
         updateState is UpdateCheckState.Available ||
             updateState is UpdateCheckState.ReadyToInstall ||
-            !radioHealth.batteryUnrestricted
+            radioHealth.wasUnexpectedlyKilled ||
+            (config.alwaysActiveStandby && !radioHealth.batteryUnrestricted)
 
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
@@ -410,6 +428,41 @@ fun HomeScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
                             Text("อนุญาต", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+
+                // Self-Kill Detector banner: alerts user only if OEM power manager forcibly killed standby service
+                if (!missingPermissions && config.alwaysActiveStandby && radioHealth.wasUnexpectedlyKilled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.radioBg)
+                            .clickable { showOemWizard = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "ระบบเครื่อง ${radioHealth.oemBrandName.ifBlank { "นี้" }} เพิ่งปิดแอปเบื้องหลัง แตะเพื่อตั้งค่ากันหลับ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.radioOnBg,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Button(
+                            onClick = { showOemWizard = true },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.radioAmber),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("แก้ไข", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                        IconButton(onClick = onDismissKillWarning, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "ปิด", tint = colors.radioOnBg, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -667,6 +720,8 @@ fun HomeScreen(
                 activeTab = MainTab.CHAT
             },
             onRequestBatteryExemption = onRequestBatteryExemption,
+            onOpenOemStandbyWizard = { showOemWizard = true },
+            onSetAlwaysActiveStandby = onSetAlwaysActiveStandby,
             onSetBatterySaver = onSetBatterySaver,
             onUpdateRelays = onUpdateRelays,
             onReconnectAll = onReconnectAll,
@@ -676,6 +731,22 @@ fun HomeScreen(
             onInstallDownloadedApk = onInstallDownloadedApk,
             onLeaveFamily = onLeaveFamily,
             onDismiss = { showSettings = false }
+        )
+    }
+
+    if (showOemWizard) {
+        OemStandbyWizardDialog(
+            batteryUnrestricted = radioHealth.batteryUnrestricted,
+            onRequestBatteryExemption = onRequestBatteryExemption,
+            onOpenOemSettings = onOpenOemStandbySettings,
+            onComplete = {
+                onCompleteOemWizard()
+                showOemWizard = false
+            },
+            onDismiss = {
+                onCompleteOemWizard()
+                showOemWizard = false
+            }
         )
     }
 
@@ -920,7 +991,7 @@ private fun ChatTabContent(
                         MemberAvatar(
                             name = member.nickname,
                             size = 24.dp,
-                            isOnline = member.isNearbyOnline
+                            onlineStatus = member.onlineStatus
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
@@ -1257,7 +1328,7 @@ private fun WalkieTalkieTabContent(
                         modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MemberAvatar(member.nickname, size = 26.dp, isOnline = member.isNearbyOnline)
+                        MemberAvatar(member.nickname, size = 26.dp, onlineStatus = member.onlineStatus)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             member.nickname,
@@ -1852,3 +1923,157 @@ private fun DeliveryLabel(source: DeliverySource, lightOnDark: Boolean = false) 
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint, fontWeight = FontWeight.SemiBold)
     }
 }
+
+@Composable
+private fun OemStandbyWizardDialog(
+    batteryUnrestricted: Boolean,
+    onRequestBatteryExemption: () -> Unit,
+    onOpenOemSettings: () -> Unit,
+    onComplete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = BaanTheme.colors
+    val profile = remember { com.baanlink.app.service.OemPowerHelper.currentDeviceProfile() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(22.dp),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .background(colors.tealSoft, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = colors.tealPrimary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = "ตั้งค่ากันแอปหลับ (${profile.brandDisplayName})",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "เพื่อให้เครื่องนี้พร้อมรับวิทยุ ว.2, ข้อความ และ SOS ตลอดเวลาแม้พับแอปหรือเคลียร์แอป (ตั้งค่าเพียงครั้งเดียว)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+
+                // Step 1: Standard Android Unrestricted Battery
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (batteryUnrestricted) colors.safeBg else colors.surfaceMuted,
+                    border = BorderStroke(1.dp, if (batteryUnrestricted) colors.safeGreen.copy(alpha = 0.4f) else colors.hairline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (batteryUnrestricted) "✓ ขั้นตอนที่ 1: อนุญาตทำงานเบื้องหลังแล้ว" else "ขั้นตอนที่ 1: อนุญาตทำงานเบื้องหลัง (Android)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (batteryUnrestricted) colors.safeGreen else colors.textPrimary
+                        )
+                        if (!batteryUnrestricted) {
+                            Button(
+                                onClick = onRequestBatteryExemption,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.tealPrimary)
+                            ) {
+                                Text("กดอนุญาตตอนนี้", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: Brand-specific OEM Power Killer Bypass (HONOR / Xiaomi / OPPO / vivo / Samsung)
+                if (profile.needsExtraOemStep) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.radioBg,
+                        border = BorderStroke(1.dp, colors.radioAmber.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "ขั้นตอนที่ 2: ตั้งค่าเฉพาะรุ่น ${profile.brandDisplayName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.radioOnBg
+                            )
+                            Text(
+                                text = profile.summaryReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.radioOnBg
+                            )
+                            profile.stepsThai.forEachIndexed { idx, step ->
+                                Text(
+                                    text = "${idx + 1}) $step",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = onOpenOemSettings,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.radioAmber)
+                            ) {
+                                Text(
+                                    text = profile.actionButtonLabel,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onComplete,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen),
+                modifier = Modifier.heightIn(min = 44.dp)
+            ) {
+                Text("ตั้งค่าเสร็จแล้ว", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("ไว้ทีหลัง")
+            }
+        }
+    )
+}
+

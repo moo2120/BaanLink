@@ -1,0 +1,214 @@
+package com.baanlink.app.service
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+
+enum class OemVendor {
+    HONOR,
+    HUAWEI,
+    XIAOMI,
+    OPPO_REALME_ONEPLUS,
+    VIVO,
+    SAMSUNG,
+    STANDARD_ANDROID
+}
+
+data class OemStandbyProfile(
+    val vendor: OemVendor,
+    val brandDisplayName: String,
+    val needsExtraOemStep: Boolean,
+    val actionButtonLabel: String,
+    val summaryReason: String,
+    val stepsThai: List<String>
+)
+
+/**
+ * Thailand-market Android OEM background-standby detector & direct settings intent launcher.
+ * Covers HONOR (MagicOS), Huawei (EMUI), Xiaomi/Redmi/POCO (HyperOS/MIUI),
+ * OPPO/OnePlus/realme (ColorOS/OxygenOS), vivo/iQOO (Funtouch/OriginOS), Samsung (One UI),
+ * and Stock Android (Pixel, Nothing, Motorola, Sony).
+ */
+object OemPowerHelper {
+
+    fun currentDeviceProfile(): OemStandbyProfile =
+        detectProfile(Build.MANUFACTURER.orEmpty(), Build.BRAND.orEmpty())
+
+    fun detectProfile(manufacturer: String, brand: String): OemStandbyProfile {
+        val m = "$manufacturer $brand".lowercase()
+        return when {
+            "honor" in m || "hihonor" in m -> OemStandbyProfile(
+                vendor = OemVendor.HONOR,
+                brandDisplayName = "HONOR (MagicOS)",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า การเปิดใช้แอป (HONOR)",
+                summaryReason = "MagicOS จะปิดแอปทันทีเมื่อปัดเคลียร์ หากยังเปิด \"จัดการอัตโนมัติ\" ไว้",
+                stepsThai = listOf(
+                    "หาชื่อ BaanLink แล้วปิดสวิตช์ \"จัดการอัตโนมัติ\"",
+                    "เปิดให้ครบทั้ง 3 ข้อ: เปิดอัตโนมัติ, เปิดรอง, ทำงานในพื้นหลัง",
+                    "ในหน้าแอปที่เปิดล่าสุด (Recents) ลากการ์ด BaanLink ลงเพื่อล็อกรูปแม่กุญแจ"
+                )
+            )
+            "huawei" in m -> OemStandbyProfile(
+                vendor = OemVendor.HUAWEI,
+                brandDisplayName = "HUAWEI (EMUI)",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า การเปิดใช้แอป (HUAWEI)",
+                summaryReason = "EMUI จะหยุดการทำงานเบื้องหลังเมื่อปิดจอหรือปัดเคลียร์แอป",
+                stepsThai = listOf(
+                    "หาชื่อ BaanLink แล้วปิด \"จัดการอัตโนมัติ\"",
+                    "เปิดครบทั้ง 3 สวิตช์ (เปิดอัตโนมัติ / เปิดรอง / ทำงานเบื้องหลัง)",
+                    "ล็อกการ์ด BaanLink ในหน้าแอปที่เปิดล่าสุด"
+                )
+            )
+            "xiaomi" in m || "redmi" in m || "poco" in m -> OemStandbyProfile(
+                vendor = OemVendor.XIAOMI,
+                brandDisplayName = "Xiaomi / Redmi / POCO",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า เริ่มต้นอัตโนมัติ (Xiaomi)",
+                summaryReason = "HyperOS / MIUI ปิดการตื่นอัตโนมัติและจำกัดแบตเป็นค่าเริ่มต้น",
+                stepsThai = listOf(
+                    "เปิด \"เริ่มต้นอัตโนมัติ (Autostart)\" ให้ BaanLink",
+                    "ไปที่ แบตเตอรี่ (Battery saver) ของแอป แล้วเลือก \"ไม่จำกัด (No restrictions)\"",
+                    "กดค้างที่การ์ด BaanLink ในหน้าแอปที่เปิดล่าสุด แล้วแตะรูปแม่กุญแจ"
+                )
+            )
+            "oppo" in m || "realme" in m || "oneplus" in m -> OemStandbyProfile(
+                vendor = OemVendor.OPPO_REALME_ONEPLUS,
+                brandDisplayName = when {
+                    "oneplus" in m -> "OnePlus"
+                    "realme" in m -> "realme"
+                    else -> "OPPO"
+                },
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า อนุญาตเบื้องหลัง (ColorOS)",
+                summaryReason = "ColorOS จะแช่แข็งแอปตอนปิดหน้าจอและตัดการเชื่อมต่อเมื่อเคลียร์แอป",
+                stepsThai = listOf(
+                    "เปิด \"อนุญาตกิจกรรมเบื้องหลัง (Allow background activity)\"",
+                    "เปิด \"อนุญาตการเปิดอัตโนมัติ (Allow auto-launch)\"",
+                    "กดจุด 3 จุดบนการ์ด BaanLink ในหน้า Recents แล้วเลือก \"ล็อก (Lock)\""
+                )
+            )
+            "vivo" in m || "iqoo" in m -> OemStandbyProfile(
+                vendor = OemVendor.VIVO,
+                brandDisplayName = if ("iqoo" in m) "iQOO" else "vivo",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า อนุญาตเบื้องหลัง (vivo)",
+                summaryReason = "Funtouch OS จำกัดการใช้พลังงานเบื้องหลังสูงเป็นค่าเริ่มต้น",
+                stepsThai = listOf(
+                    "เปิด \"เริ่มต้นอัตโนมัติ (Autostart)\" ให้ BaanLink",
+                    "อนุญาต \"ใช้พลังงานเบื้องหลังสูง (High background power consumption)\"",
+                    "ล็อกการ์ด BaanLink ในหน้าแอปที่เปิดล่าสุด"
+                )
+            )
+            "samsung" in m -> OemStandbyProfile(
+                vendor = OemVendor.SAMSUNG,
+                brandDisplayName = "Samsung (One UI)",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า แบตเตอรี่ของแอป (Samsung)",
+                summaryReason = "One UI อาจย้ายแอปเข้าหมวดพักการทำงานหากไม่ได้เปิดหน้าแอปหลายวัน",
+                stepsThai = listOf(
+                    "แตะเมนู \"แบตเตอรี่ (Battery)\" แล้วเลือก \"ไม่จำกัด (Unrestricted)\"",
+                    "หลีกเลี่ยงการเพิ่ม BaanLink ลงในรายการ \"แอปที่พักการทำงาน (Sleeping apps)\""
+                )
+            )
+            else -> OemStandbyProfile(
+                vendor = OemVendor.STANDARD_ANDROID,
+                brandDisplayName = manufacturer.ifBlank { "Android" },
+                needsExtraOemStep = false,
+                actionButtonLabel = "เปิดหน้าข้อมูลแอป",
+                summaryReason = "เครื่องรุ่นนี้ใช้มาตรฐาน Android แค่กดอนุญาตปุ่มด้านบนก็พร้อมทำงานตลอดเวลาแล้ว",
+                stepsThai = listOf(
+                    "กดปุ่ม \"อนุญาตทำงานเบื้องหลัง\" ด้านบนให้ขึ้นเครื่องหมายถูกสีเขียว"
+                )
+            )
+        }
+    }
+
+    /**
+     * Launches the closest OEM-specific autostart/background settings page, falling back cleanly
+     * to the app's own Android App Details settings screen if the ROM hides internal activities.
+     */
+    fun openOemStandbySettings(context: Context): Boolean {
+        val profile = currentDeviceProfile()
+        val candidates = buildCandidateIntents(context, profile.vendor)
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val resolved = context.packageManager.resolveActivity(intent, 0)
+                if (resolved != null) {
+                    context.startActivity(intent)
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    fun openAppDetailsSettings(context: Context): Boolean {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildCandidateIntents(context: Context, vendor: OemVendor): List<Intent> {
+        val pkg = context.packageName
+        return when (vendor) {
+            OemVendor.HONOR -> listOf(
+                componentIntent("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                componentIntent("com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity"),
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity")
+            )
+            OemVendor.HUAWEI -> listOf(
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
+                componentIntent("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity")
+            )
+            OemVendor.XIAOMI -> listOf(
+                componentIntent("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+                componentIntent("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity").apply {
+                    putExtra("package_name", pkg)
+                    putExtra("package_label", "BaanLink")
+                }
+            )
+            OemVendor.OPPO_REALME_ONEPLUS -> listOf(
+                componentIntent("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                componentIntent("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+                componentIntent("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"),
+                componentIntent("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+                componentIntent("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")
+            )
+            OemVendor.VIVO -> listOf(
+                componentIntent("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+                componentIntent("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
+                componentIntent("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                componentIntent("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity")
+            )
+            OemVendor.SAMSUNG -> listOf(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
+                componentIntent("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+                componentIntent("com.samsung.android.sm", "com.samsung.android.sm.battery.ui.BatteryActivity")
+            )
+            OemVendor.STANDARD_ANDROID -> listOf(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+            )
+        }
+    }
+
+    private fun componentIntent(pkg: String, cls: String): Intent =
+        Intent().setComponent(ComponentName(pkg, cls))
+}

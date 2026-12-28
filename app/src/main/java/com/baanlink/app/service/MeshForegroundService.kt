@@ -1,5 +1,6 @@
 package com.baanlink.app.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.baanlink.app.BaanLinkApp
@@ -17,22 +19,33 @@ import com.baanlink.app.MainActivity
 import com.baanlink.app.model.FamilyPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MeshForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var collectorsStarted = false
+    private var heartbeatJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannels()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val app = application as BaanLinkApp
         if (intent?.action == ACTION_STOP) {
-            (application as BaanLinkApp).syncCoordinator.stop()
+            app.familyPrefs.markGracefulStop()
+            MeshWatchdogWorker.cancel(this)
+            app.syncCoordinator.bleMesh.disarmHardwareWakeScan()
+            app.syncCoordinator.stop()
+            isRunning = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -56,41 +69,105 @@ class MeshForegroundService : Service() {
             startForeground(STATUS_NOTIFICATION_ID, notification)
         }
 
+        isRunning = true
         val forceRestart = intent?.getBooleanExtra(EXTRA_FORCE_RESTART, false) == true
-        val coordinator = (application as BaanLinkApp).syncCoordinator
+        val coordinator = app.syncCoordinator
+        val cfg = app.familyPrefs.currentConfig
         coordinator.startIfConfigured(forceRestart = forceRestart)
 
-        serviceScope.launch {
-            combine(coordinator.peers, coordinator.relayStatuses, coordinator.isBackgroundPowerMode) { peers, relays, bgMode ->
-                Triple(
-                    peers.count { it.connected },
-                    relays.count { it.connected },
-                    bgMode
-                )
-            }.collect { (nearbyCount, connectedRelays, bgMode) ->
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(
-                    STATUS_NOTIFICATION_ID,
-                    buildStatusNotification(nearbyCount, connectedRelays, coordinator.relayStatuses.value.size, bgMode)
-                )
-            }
+        if (cfg != null && cfg.alwaysActiveStandby) {
+            app.familyPrefs.recordServiceHeartbeat()
+            MeshWatchdogWorker.schedule(this)
+            coordinator.bleMesh.armHardwareWakeScan(cfg)
+            startHeartbeatLoop(app)
         }
 
-        serviceScope.launch {
-            coordinator.incomingSosAlerts.collect { packet ->
-                showSosNotification(packet)
+        if (!collectorsStarted) {
+            collectorsStarted = true
+            serviceScope.launch {
+                combine(coordinator.peers, coordinator.relayStatuses, coordinator.isBackgroundPowerMode) { peers, relays, bgMode ->
+                    Triple(
+                        peers.count { it.connected },
+                        relays.count { it.connected },
+                        bgMode
+                    )
+                }.collect { (nearbyCount, connectedRelays, bgMode) ->
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(
+                        STATUS_NOTIFICATION_ID,
+                        buildStatusNotification(nearbyCount, connectedRelays, coordinator.relayStatuses.value.size, bgMode)
+                    )
+                }
+            }
+
+            serviceScope.launch {
+                coordinator.incomingSosAlerts.collect { packet ->
+                    showSosNotification(packet)
+                }
             }
         }
 
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val app = application as? BaanLinkApp
+        val cfg = app?.familyPrefs?.currentConfig
+        if (cfg != null && cfg.alwaysActiveStandby) {
+            app.syncCoordinator.bleMesh.armHardwareWakeScan(cfg)
+            scheduleSelfRevival()
+            MeshWatchdogWorker.enqueueImmediate(this)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        isRunning = false
+        heartbeatJob?.cancel()
+        val app = application as? BaanLinkApp
+        val cfg = app?.familyPrefs?.currentConfig
+        if (cfg != null && cfg.alwaysActiveStandby) {
+            app.syncCoordinator.bleMesh.armHardwareWakeScan(cfg)
+            MeshWatchdogWorker.enqueueImmediate(this)
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startHeartbeatLoop(app: BaanLinkApp) {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = serviceScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(60_000L)
+                if (app.familyPrefs.isAlwaysActiveStandby && app.familyPrefs.currentConfig != null) {
+                    app.familyPrefs.recordServiceHeartbeat()
+                }
+            }
+        }
+    }
+
+    private fun scheduleSelfRevival() {
+        try {
+            val reviveIntent = Intent(this, MeshReviveReceiver::class.java).apply {
+                action = MeshReviveReceiver.ACTION_REVIVE_MESH
+            }
+            val pi = PendingIntent.getBroadcast(
+                this,
+                REVIVE_REQUEST_CODE,
+                reviveIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            am.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 2_000L,
+                pi
+            )
+        } catch (_: Exception) {
+        }
+    }
 
     private fun buildStatusNotification(
         nearbyCount: Int,
@@ -104,10 +181,14 @@ class MeshForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val statusText = when {
+            backgroundPowerMode && nearbyCount > 0 && connectedRelays > 0 ->
+                "พร้อมรับ ว.2 + SOS • ใกล้ตัว $nearbyCount • ออนไลน์"
             backgroundPowerMode && nearbyCount > 0 ->
-                "ประหยัดแบต • พร้อมรับ ว.2 และ SOS ($nearbyCount เครื่องใกล้ตัว)"
+                "พร้อมรับ ว.2 และ SOS ($nearbyCount เครื่องใกล้ตัว)"
+            backgroundPowerMode && connectedRelays > 0 ->
+                "ออนไลน์เบื้องหลัง • พร้อมรับข้อความและ SOS"
             backgroundPowerMode ->
-                "ประหยัดแบต • เฝ้ารับเสียงวิทยุ ว.2 และ SOS เบื้องหลัง"
+                "เฝ้ารับเสียงวิทยุ ว.2 และ SOS เบื้องหลัง"
             nearbyCount > 0 && connectedRelays > 0 ->
                 "ใกล้ตัว $nearbyCount เครื่อง • ออนไลน์ $connectedRelays/$totalRelays"
             nearbyCount > 0 ->
@@ -180,10 +261,15 @@ class MeshForegroundService : Service() {
     }
 
     companion object {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
         private const val CHANNEL_STATUS = "baanlink_mesh_status"
         private const val CHANNEL_SOS = "baanlink_sos_alert"
         private const val STATUS_NOTIFICATION_ID = 1001
         private const val SOS_NOTIFICATION_ID = 2000
+        private const val REVIVE_REQUEST_CODE = 3001
         private const val ACTION_STOP = "com.baanlink.app.STOP_MESH"
         private const val EXTRA_FORCE_RESTART = "force_restart"
 

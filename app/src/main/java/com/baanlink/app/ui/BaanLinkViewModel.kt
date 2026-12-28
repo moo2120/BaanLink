@@ -47,6 +47,7 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     val config: StateFlow<FamilyConfig?> = prefs.configFlow
     val darkMode: StateFlow<Boolean> = prefs.darkModeFlow
     val fontScalePreset: StateFlow<com.baanlink.app.model.AppFontScalePreset> = prefs.fontPresetFlow
+    val oemWizardCompleted: StateFlow<Boolean> = prefs.oemWizardCompletedFlow
     val allMessages: StateFlow<List<StoredMessage>> = coordinator.messages
     val peers: StateFlow<List<PeerInfo>> = coordinator.peers
     val familyMembers: StateFlow<List<FamilyMember>> = coordinator.familyMembers
@@ -432,6 +433,33 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
             if (enabled) "เปิดโหมดประหยัดแบตสูงสุด"
             else "กลับสู่โหมดสมดุลอัตโนมัติ"
         )
+    }
+
+    fun setAlwaysActiveStandby(enabled: Boolean) {
+        prefs.setAlwaysActiveStandby(enabled)
+        val cfg = prefs.currentConfig
+        if (enabled && cfg != null) {
+            startNetworking(forceRestart = false)
+            com.baanlink.app.service.MeshWatchdogWorker.schedule(app)
+            coordinator.bleMesh.armHardwareWakeScan(cfg)
+            showBanner("เปิดโหมดเฝ้ารับสัญญาณตลอดเวลาแล้ว")
+        } else {
+            com.baanlink.app.service.MeshWatchdogWorker.cancel(app)
+            coordinator.bleMesh.disarmHardwareWakeScan()
+            showBanner("ปิดเฝ้ารับเบื้องหลังแล้ว (จะทำงานเฉพาะตอนเปิดแอป)")
+        }
+        coordinator.ensureMeshHealthy()
+    }
+
+    fun markOemWizardCompleted() {
+        prefs.markOemWizardCompleted()
+        prefs.clearUnexpectedKillWarning()
+        coordinator.ensureMeshHealthy()
+    }
+
+    fun clearUnexpectedKillWarning() {
+        prefs.clearUnexpectedKillWarning()
+        coordinator.ensureMeshHealthy()
     }
 
     fun updateRelays(relaysText: String) {
