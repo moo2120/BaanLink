@@ -25,6 +25,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,8 +97,28 @@ class SyncCoordinator(
         onAnyRelayConnected = ::onNostrConnected
     )
 
+    private data class IncomingPttEvent(
+        val cfg: FamilyConfig,
+        val envelope: String,
+        val fromEndpointId: String,
+        val isBle: Boolean
+    )
+
     private val seenPttChunks = ConcurrentHashMap<String, Long>()
+    private val incomingPttChannel = Channel<IncomingPttEvent>(
+        capacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     private val oemProfile = OemPowerHelper.currentDeviceProfile()
+
+    init {
+        // Strictly serialize incoming PTT frames so seq chunks and isEnd NEVER overtake each other
+        scope.launch(Dispatchers.IO) {
+            for (ev in incomingPttChannel) {
+                handleIncomingPtt(ev.cfg, ev.envelope, ev.fromEndpointId, ev.isBle)
+            }
+        }
+    }
 
     val messages: StateFlow<List<StoredMessage>> = db.messagesFlow
     val relayStatuses: StateFlow<List<RelayStatus>> = nostrClient.relayStatuses
@@ -388,6 +410,10 @@ class SyncCoordinator(
 
     private fun handleLocalFrame(fromEndpointId: String, frame: MeshFrame, isBle: Boolean) {
         val cfg = prefs.currentConfig ?: return
+        if (frame is MeshFrame.EncryptedPtt) {
+            incomingPttChannel.trySend(IncomingPttEvent(cfg, frame.envelope, fromEndpointId, isBle))
+            return
+        }
         scope.launch {
             when (frame) {
                 is MeshFrame.Hello -> {

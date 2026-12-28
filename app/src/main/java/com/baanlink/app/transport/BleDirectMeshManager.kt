@@ -35,6 +35,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
@@ -83,14 +87,22 @@ class BleDirectMeshManager(
 
     private val clientLinks = ConcurrentHashMap<String, ClientLink>()
     private val serverLinks = ConcurrentHashMap<String, ServerLink>()
+    private val negotiatedMtuByAddr = ConcurrentHashMap<String, Int>()
     private val connectingAddresses = ConcurrentHashMap<String, Long>()
     private val peerMap = ConcurrentHashMap<String, PeerInfo>()
 
     // Track recent startScan timestamps so we NEVER trigger Android's 5-scans-in-30s silent ban
     private val scanStartHistory = ArrayDeque<Long>()
 
+    private val stackMutex = Mutex()
+    private val gattServerLock = Any()
+
+    @Volatile
     private var gattServer: BluetoothGattServer? = null
+    @Volatile
     private var txCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile
+    private var gattServerServiceUuid: UUID? = null
 
     @Volatile
     private var serviceAddedDeferred: CompletableDeferred<Boolean>? = null
@@ -120,6 +132,7 @@ class BleDirectMeshManager(
     private var running = false
 
     private var receiverRegistered = false
+    private var stackStartJob: Job? = null
     private var watchdogJob: Job? = null
     private var fallbackScanTimerJob: Job? = null
     private var priorityResetJob: Job? = null
@@ -130,6 +143,12 @@ class BleDirectMeshManager(
 
     private val _status = MutableStateFlow("รอเริ่มระบบ BLE")
     val status: StateFlow<String> = _status.asStateFlow()
+
+    private data class QueuedPttPayload(
+        val payload: ByteArray,
+        val createdAtMs: Long = System.currentTimeMillis(),
+        val preserveEnd: Boolean = payload.size < 320
+    )
 
     private class ClientLink(
         val address: String,
@@ -142,6 +161,8 @@ class BleDirectMeshManager(
         @Volatile var serviceRetryCount: Int = 0,
         val discoveryStarted: AtomicBoolean = AtomicBoolean(false),
         var mtuTimeoutJob: Job? = null,
+        var cccdTimeoutJob: Job? = null,
+        val pttQueue: Channel<QueuedPttPayload> = Channel(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST),
         val writeQueue: Channel<ByteArray> = Channel(Channel.UNLIMITED),
         @Volatile var writeAck: CompletableDeferred<Boolean>? = null,
         var writerJob: Job? = null
@@ -153,6 +174,7 @@ class BleDirectMeshManager(
         @Volatile var mtu: Int = 23,
         @Volatile var subscribed: Boolean = false,
         @Volatile var lastActivityMs: Long = System.currentTimeMillis(),
+        val pttQueue: Channel<QueuedPttPayload> = Channel(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST),
         val notifyQueue: Channel<ByteArray> = Channel(Channel.UNLIMITED),
         @Volatile var notifyAck: CompletableDeferred<Boolean>? = null,
         var notifierJob: Job? = null
@@ -170,7 +192,8 @@ class BleDirectMeshManager(
         usingSoftwareScanFallback = false
         scanHitsCount.set(0)
         registerBluetoothReceiver()
-        scope.launch(Dispatchers.IO) {
+        stackStartJob?.cancel()
+        stackStartJob = scope.launch(Dispatchers.IO) {
             startBleStack(config)
         }
         startWatchdog(config)
@@ -178,6 +201,8 @@ class BleDirectMeshManager(
 
     fun stop() {
         running = false
+        stackStartJob?.cancel()
+        stackStartJob = null
         watchdogJob?.cancel()
         watchdogJob = null
         fallbackScanTimerJob?.cancel()
@@ -269,28 +294,31 @@ class BleDirectMeshManager(
         val bt = adapter ?: return
         if (!running || !bt.isEnabled) return
         scope.launch(Dispatchers.IO) {
-            if (!isBackgroundMode) {
-                disarmHardwareWakeScan()
-            }
-            if (gattServer == null) {
-                try {
-                    setupGattServerAndWait(cfg)
-                } catch (_: Exception) {
+            stackMutex.withLock {
+                if (!running || !bt.isEnabled) return@withLock
+                if (!isBackgroundMode) {
+                    disarmHardwareWakeScan()
                 }
-            }
-            if (!isAdvertising) {
-                try {
-                    startAdvertising(cfg, bt)
-                } catch (_: Exception) {
+                if (gattServer == null || gattServerServiceUuid != cfg.bleServiceUuid) {
+                    try {
+                        setupGattServerAndWaitLocked(cfg)
+                    } catch (_: Exception) {
+                    }
                 }
-            }
-            if (!isScanning) {
-                restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
-                if (!isBackgroundMode && connectedPeerIds.isEmpty()) {
-                    scheduleForegroundFallbackCheck(cfg)
+                if (!isAdvertising) {
+                    try {
+                        startAdvertising(cfg, bt)
+                    } catch (_: Exception) {
+                    }
                 }
+                if (!isScanning) {
+                    restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
+                    if (!isBackgroundMode && connectedPeerIds.isEmpty()) {
+                        scheduleForegroundFallbackCheck(cfg)
+                    }
+                }
+                updateStatusTelemetry()
             }
-            updateStatusTelemetry()
         }
     }
 
@@ -322,24 +350,33 @@ class BleDirectMeshManager(
     fun sendFrame(blePeerId: String, frame: MeshFrame) {
         val address = blePeerId.removePrefix(PEER_PREFIX)
         val payload = frame.toJson().toByteArray(StandardCharsets.UTF_8)
+        val isPtt = frame is MeshFrame.EncryptedPtt
 
-        if (frame is MeshFrame.EncryptedPtt || payload.size > 1500) {
+        if (isPtt || payload.size > 1500) {
             boostConnectionPriorityTemporarily()
         }
 
         val cLink = clientLinks[address]
         if (cLink != null && cLink.ready) {
-            val chunkPayloadSize = (cLink.mtu - 3).coerceIn(20, 509)
-            val chunks = BleChunker.split(payload, chunkPayloadSize)
-            for (chunk in chunks) cLink.writeQueue.trySend(chunk)
+            if (isPtt) {
+                cLink.pttQueue.trySend(QueuedPttPayload(payload))
+            } else {
+                val chunkPayloadSize = (cLink.mtu - 3).coerceIn(20, 509)
+                val chunks = BleChunker.split(payload, chunkPayloadSize)
+                for (chunk in chunks) cLink.writeQueue.trySend(chunk)
+            }
             return
         }
 
         val sLink = serverLinks[address]
         if (sLink != null && sLink.subscribed) {
-            val chunkPayloadSize = (sLink.mtu - 3).coerceIn(20, 509)
-            val chunks = BleChunker.split(payload, chunkPayloadSize)
-            for (chunk in chunks) sLink.notifyQueue.trySend(chunk)
+            if (isPtt) {
+                sLink.pttQueue.trySend(QueuedPttPayload(payload))
+            } else {
+                val chunkPayloadSize = (sLink.mtu - 3).coerceIn(20, 509)
+                val chunks = BleChunker.split(payload, chunkPayloadSize)
+                for (chunk in chunks) sLink.notifyQueue.trySend(chunk)
+            }
         }
     }
 
@@ -365,6 +402,7 @@ class BleDirectMeshManager(
             serverLinks.remove(oldAddr)?.let { s ->
                 s.subscribed = false
                 s.notifierJob?.cancel()
+                s.pttQueue.close()
                 s.notifyQueue.close()
             }
             peerMap.remove(oldPeerId)
@@ -383,29 +421,33 @@ class BleDirectMeshManager(
     }
 
     private suspend fun startBleStack(config: FamilyConfig) {
-        val bt = adapter
-        if (bt == null || !bt.isEnabled) {
-            _status.value = "Bluetooth ปิดอยู่"
-            return
-        }
-        try {
-            if (!isBackgroundMode) {
-                disarmHardwareWakeScan()
+        stackMutex.withLock {
+            if (!running || activeConfig?.groupId != config.groupId) return@withLock
+            val bt = adapter
+            if (bt == null || !bt.isEnabled) {
+                _status.value = "Bluetooth ปิดอยู่"
+                return@withLock
             }
-            // Wait for GATT Server service registration before advertising so peers never read an empty table!
-            setupGattServerAndWait(config)
-            startAdvertising(config, bt)
-            restartScanSafely(config, bt, useSoftwareFallback = false)
-            if (!isBackgroundMode) {
-                scheduleForegroundFallbackCheck(config)
+            try {
+                if (!isBackgroundMode) {
+                    disarmHardwareWakeScan()
+                }
+                // Wait for GATT Server service registration before advertising so peers never read an empty table!
+                setupGattServerAndWaitLocked(config, forceReopen = true)
+                if (!running) return@withLock
+                startAdvertising(config, bt)
+                restartScanSafely(config, bt, useSoftwareFallback = false)
+                if (!isBackgroundMode) {
+                    scheduleForegroundFallbackCheck(config)
+                }
+                updateStatusTelemetry()
+            } catch (se: SecurityException) {
+                _status.value = "ยังไม่ได้รับสิทธิ์ Bluetooth"
+                Log.w(TAG, "Missing BLE permission", se)
+            } catch (e: Exception) {
+                _status.value = "BLE ผิดพลาด: ${e.message?.take(30)}"
+                Log.w(TAG, "startBleStack error", e)
             }
-            updateStatusTelemetry()
-        } catch (se: SecurityException) {
-            _status.value = "ยังไม่ได้รับสิทธิ์ Bluetooth"
-            Log.w(TAG, "Missing BLE permission", se)
-        } catch (e: Exception) {
-            _status.value = "BLE ผิดพลาด: ${e.message?.take(30)}"
-            Log.w(TAG, "startBleStack error", e)
         }
     }
 
@@ -427,7 +469,9 @@ class BleDirectMeshManager(
 
         clientLinks.values.forEach { link ->
             link.mtuTimeoutJob?.cancel()
+            link.cccdTimeoutJob?.cancel()
             link.writerJob?.cancel()
+            link.pttQueue.close()
             link.writeQueue.close()
             try {
                 link.gatt.disconnect()
@@ -439,19 +483,35 @@ class BleDirectMeshManager(
 
         serverLinks.values.forEach { link ->
             link.notifierJob?.cancel()
+            link.pttQueue.close()
             link.notifyQueue.close()
         }
         serverLinks.clear()
+        negotiatedMtuByAddr.clear()
         connectingAddresses.clear()
 
-        try {
-            gattServer?.close()
-        } catch (_: Exception) {
+        closeGattServerLocked()
+    }
+
+    private fun closeGattServerLocked() {
+        synchronized(gattServerLock) {
+            val existing = gattServer
+            gattServer = null
+            txCharacteristic = null
+            gattServerServiceUuid = null
+            serviceAddedDeferred?.cancel()
+            serviceAddedDeferred = null
+            if (existing != null) {
+                try {
+                    existing.clearServices()
+                } catch (_: Exception) {
+                }
+                try {
+                    existing.close()
+                } catch (_: Exception) {
+                }
+            }
         }
-        gattServer = null
-        txCharacteristic = null
-        serviceAddedDeferred?.cancel()
-        serviceAddedDeferred = null
     }
 
     /**
@@ -511,8 +571,10 @@ class BleDirectMeshManager(
                             if (now - sLink.lastActivityMs > ZOMBIE_TIMEOUT_MS) {
                                 sLink.subscribed = false
                                 sLink.notifierJob?.cancel()
+                                sLink.pttQueue.close()
                                 sLink.notifyQueue.close()
                                 serverLinks.remove(addr)
+                                negotiatedMtuByAddr.remove(addr)
                                 if (!clientLinks.containsKey(addr)) {
                                     peerMap.remove(PEER_PREFIX + addr)
                                     emitPeers()
@@ -528,68 +590,91 @@ class BleDirectMeshManager(
                 if (tick % 2 == 0) {
                     val bt = adapter
                     if (bt != null && bt.isEnabled) {
-                        if (gattServer == null) {
-                            try {
-                                setupGattServerAndWait(config)
-                            } catch (_: Exception) {
+                        stackMutex.withLock {
+                            if (!running) return@withLock
+                            if (gattServer == null || gattServerServiceUuid != config.bleServiceUuid) {
+                                try {
+                                    setupGattServerAndWaitLocked(config)
+                                } catch (_: Exception) {
+                                }
                             }
-                        }
-                        if (!isAdvertising) {
-                            try {
-                                startAdvertising(config, bt)
-                            } catch (_: Exception) {
+                            if (!isAdvertising) {
+                                try {
+                                    startAdvertising(config, bt)
+                                } catch (_: Exception) {
+                                }
                             }
+                            if (!isScanning && connectedPeerIds.size < MAX_BLE_PEERS) {
+                                restartScanSafely(
+                                    config,
+                                    bt,
+                                    useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode
+                                )
+                            }
+                            updateStatusTelemetry()
                         }
-                        if (!isScanning && connectedPeerIds.size < MAX_BLE_PEERS) {
-                            restartScanSafely(
-                                config,
-                                bt,
-                                useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode
-                            )
-                        }
-                        updateStatusTelemetry()
                     }
                 }
             }
         }
     }
 
-    private suspend fun setupGattServerAndWait(config: FamilyConfig) {
-        try {
-            gattServer?.close()
-        } catch (_: Exception) {
+    /**
+     * Opens a single authoritative BluetoothGattServer under [stackMutex] + [gattServerLock].
+     * Guarantees we NEVER leak duplicate BluetoothGattServer instances (which previously caused
+     * peers to write CCCD to an orphaned server whose sendResponse targeted the wrong serverIf!).
+     */
+    private suspend fun setupGattServerAndWaitLocked(config: FamilyConfig, forceReopen: Boolean = false) {
+        var deferred: CompletableDeferred<Boolean>? = null
+        var added = false
+        synchronized(gattServerLock) {
+            if (!running) return
+            if (!forceReopen && gattServer != null && gattServerServiceUuid == config.bleServiceUuid) {
+                return
+            }
+            closeGattServerLocked()
+
+            val newDeferred = CompletableDeferred<Boolean>()
+            var ownerServer: BluetoothGattServer? = null
+            val callback = createGattServerCallback(
+                ownerProvider = { ownerServer },
+                addedDeferred = newDeferred
+            )
+            val server = bluetoothManager?.openGattServer(context, callback) ?: return
+            ownerServer = server
+
+            val service = BluetoothGattService(config.bleServiceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+            val rxChar = BluetoothGattCharacteristic(
+                CHAR_RX_UUID,
+                BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE
+            )
+            val txChar = BluetoothGattCharacteristic(
+                CHAR_TX_UUID,
+                BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ
+            )
+            val cccd = BluetoothGattDescriptor(
+                CCCD_UUID,
+                BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+            )
+            txChar.addDescriptor(cccd)
+
+            service.addCharacteristic(rxChar)
+            service.addCharacteristic(txChar)
+
+            gattServer = server
+            txCharacteristic = txChar
+            gattServerServiceUuid = config.bleServiceUuid
+            serviceAddedDeferred = newDeferred
+            deferred = newDeferred
+
+            added = server.addService(service)
         }
-        val deferred = CompletableDeferred<Boolean>()
-        serviceAddedDeferred = deferred
-
-        val server = bluetoothManager?.openGattServer(context, gattServerCallback) ?: return
-        val service = BluetoothGattService(config.bleServiceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
-
-        val rxChar = BluetoothGattCharacteristic(
-            CHAR_RX_UUID,
-            BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-            BluetoothGattCharacteristic.PERMISSION_WRITE
-        )
-        val txChar = BluetoothGattCharacteristic(
-            CHAR_TX_UUID,
-            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-            BluetoothGattCharacteristic.PERMISSION_READ
-        )
-        val cccd = BluetoothGattDescriptor(
-            CCCD_UUID,
-            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
-        )
-        txChar.addDescriptor(cccd)
-
-        service.addCharacteristic(rxChar)
-        service.addCharacteristic(txChar)
-
-        gattServer = server
-        txCharacteristic = txChar
-
-        val added = server.addService(service)
-        if (added) {
-            withTimeoutOrNull(800L) { deferred.await() }
+        if (added && deferred != null) {
+            val ok = withTimeoutOrNull(1_500L) { deferred!!.await() } ?: false
+            Log.d(TAG, "GATT server service ready for ${config.bleServiceUuid} (ok=$ok)")
         }
     }
 
@@ -921,7 +1006,11 @@ class BleDirectMeshManager(
                 cleanupClientLink(addr, gatt, shortRetry = true)
                 return
             }
-            val service = gatt.getService(cfg.bleServiceUuid)
+            val matchingServices = gatt.services.filter { it.uuid == cfg.bleServiceUuid }
+            if (matchingServices.size > 1) {
+                Log.w(TAG, "Peer $addr exposed ${matchingServices.size} duplicate family GATT services; selecting newest")
+            }
+            val service = matchingServices.lastOrNull()
             val rxChar = service?.getCharacteristic(CHAR_RX_UUID)
             val txChar = service?.getCharacteristic(CHAR_TX_UUID)
             if (rxChar == null || txChar == null) {
@@ -945,6 +1034,7 @@ class BleDirectMeshManager(
                 cleanupClientLink(addr, gatt, shortRetry = true)
                 return
             }
+            Log.d(TAG, "Services discovered on $addr (matches=${matchingServices.size}); subscribing CCCD")
             link.rxChar = rxChar
             gatt.setCharacteristicNotification(txChar, true)
             val cccd = txChar.getDescriptor(CCCD_UUID)
@@ -962,7 +1052,17 @@ class BleDirectMeshManager(
                     false
                 }
                 if (!wrote) {
+                    Log.w(TAG, "writeDescriptor returned false for $addr — proceeding ready")
                     markClientReady(link)
+                } else {
+                    link.cccdTimeoutJob?.cancel()
+                    link.cccdTimeoutJob = scope.launch(Dispatchers.IO) {
+                        delay(3_500L)
+                        if (running && clientLinks[addr] === link && !link.ready) {
+                            Log.w(TAG, "CCCD write timed out for $addr — resetting link for fast retry")
+                            cleanupClientLink(addr, gatt, shortRetry = true)
+                        }
+                    }
                 }
             } else {
                 markClientReady(link)
@@ -972,6 +1072,9 @@ class BleDirectMeshManager(
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             val addr = gatt.device.address ?: return
             val link = clientLinks[addr] ?: return
+            link.cccdTimeoutJob?.cancel()
+            link.cccdTimeoutJob = null
+            Log.d(TAG, "CCCD descriptor write result for $addr: status=$status")
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 markClientReady(link)
             } else {
@@ -1015,7 +1118,10 @@ class BleDirectMeshManager(
         link.ready = true
         link.mtuTimeoutJob?.cancel()
         link.mtuTimeoutJob = null
+        link.cccdTimeoutJob?.cancel()
+        link.cccdTimeoutJob = null
         link.lastActivityMs = System.currentTimeMillis()
+        Log.i(TAG, "BLE ClientLink READY: ${link.address} (mtu=${link.mtu})")
 
         // Only adjust connection priority AFTER service discovery & CCCD subscription finished cleanly!
         try {
@@ -1035,9 +1141,8 @@ class BleDirectMeshManager(
         updateStatusTelemetry()
 
         link.writerJob = scope.launch(Dispatchers.IO) {
-            for (chunk in link.writeQueue) {
-                if (!running || !link.ready) break
-                val rx = link.rxChar ?: break
+            suspend fun writeSingleChunk(chunk: ByteArray): Boolean {
+                val rx = link.rxChar ?: return false
                 val ack = CompletableDeferred<Boolean>()
                 link.writeAck = ack
                 val ok = try {
@@ -1059,11 +1164,50 @@ class BleDirectMeshManager(
                     false
                 }
                 if (ok) {
-                    withTimeoutOrNull(800L) { ack.await() }
+                    withTimeoutOrNull(450L) { ack.await() }
                 } else {
-                    delay(20)
+                    delay(15)
                 }
                 link.writeAck = null
+                return true
+            }
+
+            while (isActive && running && link.ready) {
+                val nextPtt = link.pttQueue.tryReceive().getOrNull()
+                if (nextPtt != null) {
+                    if (!nextPtt.preserveEnd && System.currentTimeMillis() - nextPtt.createdAtMs > PTT_STALE_DROP_MS) {
+                        continue
+                    }
+                    val chunkPayloadSize = (link.mtu - 3).coerceIn(20, 509)
+                    for (chunk in BleChunker.split(nextPtt.payload, chunkPayloadSize)) {
+                        if (!running || !link.ready || !writeSingleChunk(chunk)) break
+                    }
+                    continue
+                }
+
+                val item: Any? = try {
+                    select<Any?> {
+                        link.pttQueue.onReceiveCatching { it.getOrNull() }
+                        link.writeQueue.onReceiveCatching { it.getOrNull() }
+                    }
+                } catch (_: Exception) {
+                    null
+                } ?: break
+
+                when (item) {
+                    is QueuedPttPayload -> {
+                        if (!item.preserveEnd && System.currentTimeMillis() - item.createdAtMs > PTT_STALE_DROP_MS) {
+                            continue
+                        }
+                        val chunkPayloadSize = (link.mtu - 3).coerceIn(20, 509)
+                        for (chunk in BleChunker.split(item.payload, chunkPayloadSize)) {
+                            if (!running || !link.ready || !writeSingleChunk(chunk)) break
+                        }
+                    }
+                    is ByteArray -> {
+                        if (!writeSingleChunk(item)) break
+                    }
+                }
             }
         }
         onPeerConnected(peerId)
@@ -1078,7 +1222,9 @@ class BleDirectMeshManager(
         val link = clientLinks.remove(addr)
         link?.ready = false
         link?.mtuTimeoutJob?.cancel()
+        link?.cccdTimeoutJob?.cancel()
         link?.writerJob?.cancel()
+        link?.pttQueue?.close()
         link?.writeQueue?.close()
         try {
             gatt.disconnect()
@@ -1094,19 +1240,27 @@ class BleDirectMeshManager(
         updateStatusTelemetry()
     }
 
-    private val gattServerCallback = object : BluetoothGattServerCallback() {
+    private fun createGattServerCallback(
+        ownerProvider: () -> BluetoothGattServer?,
+        addedDeferred: CompletableDeferred<Boolean>
+    ): BluetoothGattServerCallback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
-            serviceAddedDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            addedDeferred.complete(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            val owner = ownerProvider()
+            if (owner == null || owner !== gattServer) return
             val addr = device.address ?: return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                serverLinks.putIfAbsent(addr, ServerLink(addr, device))
+                val knownMtu = negotiatedMtuByAddr[addr] ?: 23
+                serverLinks.putIfAbsent(addr, ServerLink(addr, device, mtu = knownMtu))
             } else {
                 val sLink = serverLinks.remove(addr)
+                negotiatedMtuByAddr.remove(addr)
                 sLink?.subscribed = false
                 sLink?.notifierJob?.cancel()
+                sLink?.pttQueue?.close()
                 sLink?.notifyQueue?.close()
                 val peerId = PEER_PREFIX + addr
                 if (!clientLinks.containsKey(addr)) {
@@ -1119,8 +1273,13 @@ class BleDirectMeshManager(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            val owner = ownerProvider()
+            if (owner == null || owner !== gattServer) return
             val addr = device.address ?: return
-            serverLinks[addr]?.mtu = mtu.coerceAtLeast(23)
+            val safeMtu = mtu.coerceAtLeast(23)
+            negotiatedMtuByAddr[addr] = safeMtu
+            serverLinks[addr]?.mtu = safeMtu
+            Log.d(TAG, "ServerLink MTU updated for $addr: $safeMtu")
         }
 
         override fun onDescriptorWriteRequest(
@@ -1132,13 +1291,22 @@ class BleDirectMeshManager(
             offset: Int,
             value: ByteArray?
         ) {
+            val owner = ownerProvider()
+            val isCurrent = owner != null && owner === gattServer
             if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, value)
+                val respStatus = if (isCurrent) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                try {
+                    owner?.sendResponse(device, requestId, respStatus, 0, if (isCurrent) value else null)
+                } catch (_: Exception) {
+                }
             }
+            if (!isCurrent) return
             if (descriptor.uuid == CCCD_UUID) {
                 val addr = device.address ?: return
                 val enabled = value != null && value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                val sLink = serverLinks.getOrPut(addr) { ServerLink(addr, device) }
+                val knownMtu = negotiatedMtuByAddr[addr] ?: 23
+                val sLink = serverLinks.getOrPut(addr) { ServerLink(addr, device, mtu = knownMtu) }
+                if (knownMtu > sLink.mtu) sLink.mtu = knownMtu
                 if (enabled && !sLink.subscribed) {
                     markServerLinkSubscribed(sLink)
                 }
@@ -1154,9 +1322,16 @@ class BleDirectMeshManager(
             offset: Int,
             value: ByteArray?
         ) {
+            val owner = ownerProvider()
+            val isCurrent = owner != null && owner === gattServer
             if (responseNeeded) {
-                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                val respStatus = if (isCurrent) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                try {
+                    owner?.sendResponse(device, requestId, respStatus, 0, null)
+                } catch (_: Exception) {
+                }
             }
+            if (!isCurrent) return
             if (characteristic.uuid == CHAR_RX_UUID && value != null) {
                 val addr = device.address ?: return
                 handleIncomingBleBytes(PEER_PREFIX + addr, value)
@@ -1164,6 +1339,8 @@ class BleDirectMeshManager(
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            val owner = ownerProvider()
+            if (owner == null || owner !== gattServer) return
             val addr = device.address ?: return
             serverLinks[addr]?.let {
                 it.lastActivityMs = System.currentTimeMillis()
@@ -1175,6 +1352,7 @@ class BleDirectMeshManager(
     private fun markServerLinkSubscribed(sLink: ServerLink) {
         sLink.subscribed = true
         sLink.lastActivityMs = System.currentTimeMillis()
+        Log.i(TAG, "BLE ServerLink SUBSCRIBED: ${sLink.address} (mtu=${sLink.mtu})")
         val peerId = PEER_PREFIX + sLink.address
         peerMap[peerId] = PeerInfo(
             endpointId = peerId,
@@ -1187,10 +1365,9 @@ class BleDirectMeshManager(
         updateStatusTelemetry()
 
         sLink.notifierJob = scope.launch(Dispatchers.IO) {
-            for (chunk in sLink.notifyQueue) {
-                if (!running || !sLink.subscribed) break
-                val server = gattServer ?: break
-                val tx = txCharacteristic ?: break
+            suspend fun notifySingleChunk(chunk: ByteArray): Boolean {
+                val server = gattServer ?: return false
+                val tx = txCharacteristic ?: return false
                 val ack = CompletableDeferred<Boolean>()
                 sLink.notifyAck = ack
                 val ok = try {
@@ -1206,11 +1383,50 @@ class BleDirectMeshManager(
                     false
                 }
                 if (ok) {
-                    withTimeoutOrNull(800L) { ack.await() }
+                    withTimeoutOrNull(450L) { ack.await() }
                 } else {
-                    delay(20)
+                    delay(15)
                 }
                 sLink.notifyAck = null
+                return true
+            }
+
+            while (isActive && running && sLink.subscribed) {
+                val nextPtt = sLink.pttQueue.tryReceive().getOrNull()
+                if (nextPtt != null) {
+                    if (!nextPtt.preserveEnd && System.currentTimeMillis() - nextPtt.createdAtMs > PTT_STALE_DROP_MS) {
+                        continue
+                    }
+                    val chunkPayloadSize = (sLink.mtu - 3).coerceIn(20, 509)
+                    for (chunk in BleChunker.split(nextPtt.payload, chunkPayloadSize)) {
+                        if (!running || !sLink.subscribed || !notifySingleChunk(chunk)) break
+                    }
+                    continue
+                }
+
+                val item: Any? = try {
+                    select<Any?> {
+                        sLink.pttQueue.onReceiveCatching { it.getOrNull() }
+                        sLink.notifyQueue.onReceiveCatching { it.getOrNull() }
+                    }
+                } catch (_: Exception) {
+                    null
+                } ?: break
+
+                when (item) {
+                    is QueuedPttPayload -> {
+                        if (!item.preserveEnd && System.currentTimeMillis() - item.createdAtMs > PTT_STALE_DROP_MS) {
+                            continue
+                        }
+                        val chunkPayloadSize = (sLink.mtu - 3).coerceIn(20, 509)
+                        for (chunk in BleChunker.split(item.payload, chunkPayloadSize)) {
+                            if (!running || !sLink.subscribed || !notifySingleChunk(chunk)) break
+                        }
+                    }
+                    is ByteArray -> {
+                        if (!notifySingleChunk(item)) break
+                    }
+                }
             }
         }
         onPeerConnected(peerId)
@@ -1297,6 +1513,7 @@ class BleDirectMeshManager(
         private const val DIAL_COOLDOWN_MS = 8_000L
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val ZOMBIE_TIMEOUT_MS = 100_000L
+        private const val PTT_STALE_DROP_MS = 1_500L
 
         private val CHAR_RX_UUID: UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
         private val CHAR_TX_UUID: UUID = UUID.fromString("0000b102-0000-1000-8000-00805f9b34fb")

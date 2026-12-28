@@ -94,6 +94,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1265,6 +1266,9 @@ private fun WalkieTalkieTabContent(
     val activeTalking = isTransmitting || isFallbackRecording
     val selectedMember = members.firstOrNull { it.deviceId == selectedTargetId }
 
+    val currentOnPressPtt by rememberUpdatedState(onPressPtt)
+    val currentOnReleasePtt by rememberUpdatedState(onReleasePtt)
+
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     val buttonScale by animateFloatAsState(
@@ -1389,7 +1393,7 @@ private fun WalkieTalkieTabContent(
                     .size(204.dp)
                     .scale(buttonScale)
                     .clip(CircleShape)
-                    .pointerInput(selectedTargetId, connectedNearbyCount) {
+                    .pointerInput(selectedTargetId) {
                         detectTapGestures(
                             onPress = {
                                 val granted = ContextCompat.checkSelfPermission(
@@ -1400,12 +1404,12 @@ private fun WalkieTalkieTabContent(
                                     return@detectTapGestures
                                 }
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onPressPtt()
+                                currentOnPressPtt()
                                 try {
                                     tryAwaitRelease()
                                 } finally {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onReleasePtt()
+                                    currentOnReleasePtt()
                                 }
                             }
                         )

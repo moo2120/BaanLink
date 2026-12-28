@@ -31,7 +31,7 @@ sealed class UpdateCheckState {
 }
 
 /**
- * Checks GitHub Releases on moo2120/HomeProject for newer BaanLink APK releases,
+ * Checks GitHub Releases on moo2120/BaanLink for newer BaanLink APK releases,
  * downloads the APK with live progress, and triggers Android's native installer.
  * Completely offline-safe: never drains battery or blocks when internet is unavailable.
  */

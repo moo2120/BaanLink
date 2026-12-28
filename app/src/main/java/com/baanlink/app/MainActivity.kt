@@ -230,7 +230,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requiredRuntimePermissions(): List<String> {
-        val list = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        val list = mutableListOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             list += Manifest.permission.BLUETOOTH_SCAN
             list += Manifest.permission.BLUETOOTH_ADVERTISE

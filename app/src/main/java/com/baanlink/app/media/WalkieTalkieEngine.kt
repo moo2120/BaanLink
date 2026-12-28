@@ -10,6 +10,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.PowerManager
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,30 +85,43 @@ class WalkieTalkieEngine(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(CHUNK_SAMPLES * 2)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (_: Exception) {
-            null
+        val recorder = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        ).firstNotNullOfOrNull { source ->
+            try {
+                val r = AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+                if (r.state == AudioRecord.STATE_INITIALIZED) {
+                    r
+                } else {
+                    try {
+                        r.release()
+                    } catch (_: Exception) {
+                    }
+                    null
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioRecord source=$source init failed: ${e.message}")
+                null
+            }
         }
 
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            try {
-                recorder?.release()
-            } catch (_: Exception) {
-            }
+        if (recorder == null) {
+            Log.w(TAG, "Failed to initialize AudioRecord on all sources")
             return false
         }
 
         val sessionId = UUID.randomUUID().toString().take(12)
         currentSessionId = sessionId
         _isTransmitting.value = true
-        playBeepTone(freqHz = 1100.0, durationMs = 70)
+        Log.i(TAG, "PTT TX started session=$sessionId")
+        playBeepToneAsync(freqHz = 1100.0, durationMs = 65)
 
         recordJob = scope.launch(Dispatchers.IO) {
             val pcmBuf = ShortArray(CHUNK_SAMPLES)
@@ -145,8 +159,9 @@ class WalkieTalkieEngine(
                 } catch (_: Exception) {
                 }
                 _txAudioLevel.value = 0f
+                Log.i(TAG, "PTT TX ended session=$sessionId chunks=$seq")
                 onChunkReady(sessionId, seq, "", true)
-                playBeepTone(freqHz = 820.0, durationMs = 95, releaseAfter = true)
+                playBeepToneAsync(freqHz = 820.0, durationMs = 90, releaseAfterMs = 450L)
             }
         }
         return true
@@ -174,25 +189,32 @@ class WalkieTalkieEngine(
         val isNewSession = sessionId != lastRxSessionId
         if (isNewSession && !isEnd) {
             lastRxSessionId = sessionId
-            playBeepTone(freqHz = 1240.0, durationMs = 60)
+            Log.i(TAG, "PTT RX started session=$sessionId from=$senderName")
+            writeBeepSync(freqHz = 1240.0, durationMs = 55)
         }
 
         if (isEnd) {
+            Log.i(TAG, "PTT RX ended session=$sessionId from=$senderName")
+            speakerCleanupJob?.cancel()
             if (sessionId == lastRxSessionId) {
-                playBeepTone(freqHz = 780.0, durationMs = 110, releaseAfter = true)
+                writeBeepSync(freqHz = 780.0, durationMs = 100)
                 lastRxSessionId = null
-            } else {
-                endIncomingPlaybackSession()
             }
             _incomingSpeaker.value = null
-            speakerCleanupJob?.cancel()
+            // Wait ~700ms so AudioTrack drains the final speech + end beep cleanly before stopping
+            speakerCleanupJob = scope.launch(Dispatchers.IO) {
+                delay(700L)
+                if (_incomingSpeaker.value == null && !_isTransmitting.value) {
+                    endIncomingPlaybackSession()
+                }
+            }
             return
         }
 
         _incomingSpeaker.value = IncomingSpeaker(senderId, senderName, isPrivate)
         speakerCleanupJob?.cancel()
-        speakerCleanupJob = scope.launch {
-            delay(2_200L)
+        speakerCleanupJob = scope.launch(Dispatchers.IO) {
+            delay(2_600L)
             _incomingSpeaker.value = null
             lastRxSessionId = null
             endIncomingPlaybackSession()
@@ -205,7 +227,8 @@ class WalkieTalkieEngine(
             if (pcm.isNotEmpty()) {
                 writePcmToSpeaker(pcm)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "PTT RX decode error: ${e.message}")
         }
     }
 
@@ -213,28 +236,41 @@ class WalkieTalkieEngine(
         synchronized(trackLock) {
             val track = getOrCreateTrack() ?: return
             try {
-                track.write(pcm, 0, pcm.size)
-            } catch (_: Exception) {
+                val written = track.write(pcm, 0, pcm.size)
+                if (written < 0) {
+                    Log.w(TAG, "AudioTrack.write error code=$written; resetting track")
+                    releaseTrackLocked()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioTrack.write threw: ${e.message}")
                 releaseTrackLocked()
             }
         }
     }
 
-    private fun playBeepTone(freqHz: Double, durationMs: Int, releaseAfter: Boolean = false) {
+    private fun buildBeepTone(freqHz: Double, durationMs: Int): ShortArray {
+        val numSamples = (SAMPLE_RATE * durationMs) / 1000
+        return ShortArray(numSamples) { i ->
+            val envelope = when {
+                i < 40 -> i / 40.0
+                i > numSamples - 40 -> (numSamples - i) / 40.0
+                else -> 1.0
+            }
+            (sin(2.0 * PI * i * freqHz / SAMPLE_RATE) * 9000.0 * envelope).toInt().toShort()
+        }
+    }
+
+    private fun writeBeepSync(freqHz: Double, durationMs: Int) {
+        if (_isMuted.value) return
+        writePcmToSpeaker(buildBeepTone(freqHz, durationMs))
+    }
+
+    private fun playBeepToneAsync(freqHz: Double, durationMs: Int, releaseAfterMs: Long = 0L) {
         if (_isMuted.value) return
         scope.launch(Dispatchers.IO) {
-            val numSamples = (SAMPLE_RATE * durationMs) / 1000
-            val tone = ShortArray(numSamples) { i ->
-                val envelope = when {
-                    i < 40 -> i / 40.0
-                    i > numSamples - 40 -> (numSamples - i) / 40.0
-                    else -> 1.0
-                }
-                (sin(2.0 * PI * i * freqHz / SAMPLE_RATE) * 9000.0 * envelope).toInt().toShort()
-            }
-            writePcmToSpeaker(tone)
-            if (releaseAfter) {
-                delay(280L)
+            writePcmToSpeaker(buildBeepTone(freqHz, durationMs))
+            if (releaseAfterMs > 0L) {
+                delay(releaseAfterMs)
                 if (_incomingSpeaker.value == null && !_isTransmitting.value) {
                     endIncomingPlaybackSession()
                 }
@@ -356,6 +392,7 @@ class WalkieTalkieEngine(
     }
 
     companion object {
+        private const val TAG = "WalkieTalkie"
         const val SAMPLE_RATE = 8000
         const val CHUNK_SAMPLES = 2000
     }

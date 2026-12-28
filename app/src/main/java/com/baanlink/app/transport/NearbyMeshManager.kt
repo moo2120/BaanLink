@@ -171,11 +171,16 @@ class NearbyMeshManager(
         if (pausedForBackground || !running) return
         val wifiEnabled = isWifiEnabled()
         if (!wifiEnabled) {
-            // When Wi-Fi is OFF, let Pure BLE own Bluetooth cleanly without GNC fighting the BT chip!
-            try {
-                client.stopDiscovery()
-                client.stopAdvertising()
-            } catch (_: Exception) {
+            // When Wi-Fi is OFF, tear down stale GNC endpoints too so UI never shows ghost Wi-Fi peers
+            // and Pure BLE owns Bluetooth cleanly without GNC fighting the BT chip!
+            loopJob?.cancel()
+            loopJob = null
+            stopNearbyInternal()
+            if (peersMap.isNotEmpty() || pendingStreams.isNotEmpty() || inFlightDials.isNotEmpty()) {
+                peersMap.clear()
+                pendingStreams.clear()
+                inFlightDials.clear()
+                emitPeers()
             }
             _status.value = "Wi-Fi ปิดอยู่ (ส่งผ่าน BLE-Direct แทน)"
             return
