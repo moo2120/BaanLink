@@ -79,6 +79,9 @@ class NearbyMeshManager(
     @Volatile
     private var pausedForBackground = false
 
+    @Volatile
+    private var pausedForBtAudio = false
+
     private var receiverRegistered = false
     private var loopJob: Job? = null
 
@@ -126,10 +129,36 @@ class NearbyMeshManager(
         _status.value = "พัก GNC เพื่อประหยัดแบต (ใช้ BLE เฝ้าแทน)"
     }
 
+    /**
+     * Pauses GNC discovery/advertising while a Bluetooth audio headset/earbuds/car audio is connected
+     * because GNC P2P_CLUSTER triggers Bluetooth Classic Inquiry (BR/EDR discovery) which starves
+     * A2DP/HFP audio and causes headsets to stutter or disconnect every ~30s.
+     * Existing BLE-Direct (low-power) + Nostr continue working smoothly without touching BT Classic.
+     */
+    fun setBluetoothAudioCoexMode(btAudioConnected: Boolean) {
+        if (pausedForBtAudio == btAudioConnected) return
+        pausedForBtAudio = btAudioConnected
+        val cfg = activeConfig ?: return
+        if (!running) return
+
+        if (btAudioConnected) {
+            loopJob?.cancel()
+            loopJob = null
+            try {
+                client.stopDiscovery()
+                client.stopAdvertising()
+            } catch (_: Exception) {
+            }
+            _status.value = "พัก GNC ชั่วคราว (ถนอมหูฟัง Bluetooth)"
+        } else if (!pausedForBackground) {
+            activateRadios(cfg)
+        }
+    }
+
     fun resumeForForeground() {
         val cfg = activeConfig ?: return
         if (!running) return
-        if (!pausedForBackground && _meshActive.value) return
+        if (!pausedForBackground && _meshActive.value && !pausedForBtAudio) return
         pausedForBackground = false
         activateRadios(cfg)
     }
@@ -169,6 +198,17 @@ class NearbyMeshManager(
 
     private fun activateRadios(config: FamilyConfig) {
         if (pausedForBackground || !running) return
+        if (pausedForBtAudio) {
+            loopJob?.cancel()
+            loopJob = null
+            try {
+                client.stopDiscovery()
+                client.stopAdvertising()
+            } catch (_: Exception) {
+            }
+            _status.value = "พัก GNC ชั่วคราว (ถนอมหูฟัง Bluetooth)"
+            return
+        }
         val wifiEnabled = isWifiEnabled()
         if (!wifiEnabled) {
             // When Wi-Fi is OFF, tear down stale GNC endpoints too so UI never shows ghost Wi-Fi peers
@@ -233,18 +273,19 @@ class NearbyMeshManager(
     private fun startSelfHealingWatchdog(config: FamilyConfig) {
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
-            while (isActive && running && !pausedForBackground) {
-                delay(30_000L)
-                if (!running || pausedForBackground) break
+            while (isActive && running && !pausedForBackground && !pausedForBtAudio) {
+                delay(120_000L)
+                if (!running || pausedForBackground || pausedForBtAudio) break
                 val now = System.currentTimeMillis()
                 inFlightDials.entries.removeIf { now - it.value > 12_000L }
 
-                if (isWifiEnabled() && connectedEndpointIds.size < MAX_PEERS) {
+                // Only gently refresh GNC when 0 peers are connected so we NEVER churn BT Classic while healthy
+                if (isWifiEnabled() && connectedEndpointIds.isEmpty()) {
                     try {
                         client.stopDiscovery()
                         client.stopAdvertising()
                         delay(500L)
-                        if (running && !pausedForBackground && activeConfig?.groupId == config.groupId) {
+                        if (running && !pausedForBackground && !pausedForBtAudio && activeConfig?.groupId == config.groupId) {
                             startAdvertisingAndDiscovery(config)
                         }
                     } catch (_: Exception) {
@@ -258,15 +299,17 @@ class NearbyMeshManager(
         if (!running || pausedForBackground) return
         val endpointName = "${config.nickname.take(16)}|${config.deviceId.take(6)}"
 
+        // setLowPower(true) restricts GNC discovery to BLE instead of Bluetooth Classic BR/EDR Inquiry,
+        // preventing audio dropouts & pairing failures on Bluetooth headphones/earbuds/car audio!
         val advOptions = AdvertisingOptions.Builder()
             .setStrategy(Strategy.P2P_CLUSTER)
             .setConnectionType(ConnectionType.BALANCED)
-            .setLowPower(false)
+            .setLowPower(true)
             .build()
 
         val discOptions = DiscoveryOptions.Builder()
             .setStrategy(Strategy.P2P_CLUSTER)
-            .setLowPower(false)
+            .setLowPower(true)
             .build()
 
         client.startAdvertising(endpointName, config.gncServiceId, connectionLifecycleCallback, advOptions)

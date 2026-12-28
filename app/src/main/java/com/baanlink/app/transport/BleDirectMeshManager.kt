@@ -126,6 +126,9 @@ class BleDirectMeshManager(
     private var isBackgroundMode = false
 
     @Volatile
+    private var isBtAudioCoexMode = false
+
+    @Volatile
     private var activeConfig: FamilyConfig? = null
 
     @Volatile
@@ -262,6 +265,48 @@ class BleDirectMeshManager(
     }
 
     /**
+     * Switches BLE into ultra-gentle Headset-Safe Coexistence Mode whenever Bluetooth headphones,
+     * earbuds, or car audio are connected:
+     * - Hardware UUID ScanFilter ONLY (never unfiltered software scan)
+     * - SCAN_MODE_LOW_POWER + MATCH_MODE_STICKY
+     * - ADVERTISE_MODE_LOW_POWER + ADVERTISE_TX_POWER_MEDIUM
+     * - CONNECTION_PRIORITY_LOW_POWER when idle
+     * Keeps nearby family discovery alive with zero A2DP/HFP audio stuttering or disconnects!
+     */
+    fun setBluetoothAudioCoexMode(btAudioConnected: Boolean) {
+        if (isBtAudioCoexMode == btAudioConnected) return
+        isBtAudioCoexMode = btAudioConnected
+        val cfg = activeConfig ?: return
+        val bt = adapter ?: return
+        if (!running || !bt.isEnabled) return
+
+        scope.launch(Dispatchers.IO) {
+            stackMutex.withLock {
+                if (!running || !bt.isEnabled) return@withLock
+                if (btAudioConnected) {
+                    fallbackScanTimerJob?.cancel()
+                    usingSoftwareScanFallback = false
+                    setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER)
+                    try {
+                        startAdvertising(cfg, bt)
+                    } catch (_: Exception) {
+                    }
+                    restartScanSafely(cfg, bt, useSoftwareFallback = false)
+                } else if (!isBackgroundMode) {
+                    setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                    try {
+                        startAdvertising(cfg, bt)
+                    } catch (_: Exception) {
+                    }
+                    restartScanSafely(cfg, bt, useSoftwareFallback = false)
+                    scheduleForegroundFallbackCheck(cfg)
+                }
+                updateStatusTelemetry()
+            }
+        }
+    }
+
+    /**
      * Switches between fast foreground discovery (BALANCED + auto software fallback)
      * and ultra-low-power background standby (Hardware-Filtered LOW_POWER scan + LOW_POWER advertise + LOW_POWER conn).
      */
@@ -289,13 +334,20 @@ class BleDirectMeshManager(
                 } else {
                     // Disarm PendingIntent scan first so it NEVER steals HAL filter slots from Foreground scan!
                     disarmHardwareWakeScan()
-                    setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                    val targetPrio = if (isBtAudioCoexMode) {
+                        BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                    } else {
+                        BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+                    }
+                    setAllClientPriorities(targetPrio)
                     try {
                         startAdvertising(cfg, bt)
                     } catch (_: Exception) {
                     }
                     restartScanSafely(cfg, bt, useSoftwareFallback = false)
-                    scheduleForegroundFallbackCheck(cfg)
+                    if (!isBtAudioCoexMode) {
+                        scheduleForegroundFallbackCheck(cfg)
+                    }
                 }
                 updateStatusTelemetry()
             }
@@ -328,8 +380,12 @@ class BleDirectMeshManager(
                     }
                 }
                 if (!isScanning) {
-                    restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
-                    if (!isBackgroundMode && connectedPeerIds.isEmpty()) {
+                    restartScanSafely(
+                        cfg,
+                        bt,
+                        useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode && !isBtAudioCoexMode
+                    )
+                    if (!isBackgroundMode && !isBtAudioCoexMode && connectedPeerIds.isEmpty()) {
                         scheduleForegroundFallbackCheck(cfg)
                     }
                 }
@@ -348,7 +404,7 @@ class BleDirectMeshManager(
         priorityResetJob?.cancel()
         priorityResetJob = scope.launch(Dispatchers.IO) {
             delay(3_500L)
-            val restPriority = if (isBackgroundMode) {
+            val restPriority = if (isBackgroundMode || isBtAudioCoexMode) {
                 BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
             } else {
                 BluetoothGatt.CONNECTION_PRIORITY_BALANCED
@@ -458,7 +514,7 @@ class BleDirectMeshManager(
                 if (!running) return@withLock
                 startAdvertising(config, bt)
                 restartScanSafely(config, bt, useSoftwareFallback = false)
-                if (!isBackgroundMode) {
+                if (!isBackgroundMode && !isBtAudioCoexMode) {
                     scheduleForegroundFallbackCheck(config)
                 }
                 updateStatusTelemetry()
@@ -542,9 +598,10 @@ class BleDirectMeshManager(
      */
     private fun scheduleForegroundFallbackCheck(config: FamilyConfig) {
         fallbackScanTimerJob?.cancel()
+        if (isBtAudioCoexMode) return
         fallbackScanTimerJob = scope.launch(Dispatchers.IO) {
             delay(8_000L)
-            if (!running || isBackgroundMode) return@launch
+            if (!running || isBackgroundMode || isBtAudioCoexMode) return@launch
             if (connectedPeerIds.isNotEmpty() || scanHitsCount.get() > 0) return@launch
             val bt = adapter ?: return@launch
             if (!bt.isEnabled) return@launch
@@ -635,7 +692,7 @@ class BleDirectMeshManager(
                                 restartScanSafely(
                                     config,
                                     bt,
-                                    useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode
+                                    useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode && !isBtAudioCoexMode
                                 )
                             }
                             updateStatusTelemetry()
@@ -717,7 +774,7 @@ class BleDirectMeshManager(
             advertiser.stopAdvertising(advertiseCallback)
         } catch (_: Exception) {
         }
-        val useLowPower = config.batterySaverMode || isBackgroundMode
+        val useLowPower = config.batterySaverMode || isBackgroundMode || isBtAudioCoexMode
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(
                 if (useLowPower) AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
@@ -779,7 +836,7 @@ class BleDirectMeshManager(
         }
         isScanning = false
 
-        val filters = if (useSoftwareFallback && !isBackgroundMode) {
+        val filters = if (useSoftwareFallback && !isBackgroundMode && !isBtAudioCoexMode) {
             emptyList()
         } else {
             listOf(
@@ -789,16 +846,22 @@ class BleDirectMeshManager(
             )
         }
 
-        val scanMode = if (config.batterySaverMode || isBackgroundMode) {
+        val scanMode = if (config.batterySaverMode || isBackgroundMode || isBtAudioCoexMode) {
             ScanSettings.SCAN_MODE_LOW_POWER
         } else {
             ScanSettings.SCAN_MODE_BALANCED
         }
 
+        val matchMode = if (isBackgroundMode || isBtAudioCoexMode) {
+            ScanSettings.MATCH_MODE_STICKY
+        } else {
+            ScanSettings.MATCH_MODE_AGGRESSIVE
+        }
+
         val settings = ScanSettings.Builder()
             .setScanMode(scanMode)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setMatchMode(matchMode)
             .build()
 
         try {
@@ -827,6 +890,7 @@ class BleDirectMeshManager(
         }
         val scanPart = when {
             !isScanning -> "สแกนพักอยู่"
+            isBtAudioCoexMode -> "โหมดถนอมหูฟัง BT ✓"
             isBackgroundMode -> "ประหยัดไฟ ✓"
             usingSoftwareScanFallback -> "โหมดเข้ากันได้ (พบ ${scanHitsCount.get()})"
             else -> "สแกน ✓ (พบ ${scanHitsCount.get()})"
@@ -1160,7 +1224,7 @@ class BleDirectMeshManager(
         // Only adjust connection priority AFTER service discovery & CCCD subscription finished cleanly!
         try {
             link.gatt.requestConnectionPriority(
-                if (isBackgroundMode) BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                if (isBackgroundMode || isBtAudioCoexMode) BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
                 else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
             )
         } catch (_: Exception) {

@@ -75,6 +75,7 @@ class SyncCoordinator(
     private var presenceLoopJob: Job? = null
 
     val walkieTalkie = WalkieTalkieEngine(context, scope)
+    val btAudioCoex = BluetoothAudioCoexMonitor(context)
 
     val nearbyMesh: NearbyMeshManager = NearbyMeshManager(
         context = context,
@@ -118,6 +119,13 @@ class SyncCoordinator(
         scope.launch(Dispatchers.IO) {
             for (ev in incomingPttChannel) {
                 handleIncomingPtt(ev.cfg, ev.envelope, ev.fromEndpointId, ev.isBle)
+            }
+        }
+        // Automatically protect Bluetooth headsets/earbuds/car audio from GNC/BLE radio contention
+        scope.launch(Dispatchers.IO) {
+            btAudioCoex.isBluetoothAudioConnected.collect { btAudioActive ->
+                nearbyMesh.setBluetoothAudioCoexMode(btAudioActive)
+                bleMesh.setBluetoothAudioCoexMode(btAudioActive)
             }
         }
     }
@@ -262,6 +270,10 @@ class SyncCoordinator(
         }
         startedGroupId = cfg.groupId
         db.refresh(cfg.groupId)
+        btAudioCoex.start()
+        val btAudioActive = btAudioCoex.refresh()
+        nearbyMesh.setBluetoothAudioCoexMode(btAudioActive)
+        bleMesh.setBluetoothAudioCoexMode(btAudioActive)
         bleMesh.start(cfg)
         nearbyMesh.start(cfg)
         nostrClient.start(cfg)
@@ -276,6 +288,7 @@ class SyncCoordinator(
         backgroundPauseJob?.cancel()
         presenceLoopJob?.cancel()
         presenceLoopJob = null
+        btAudioCoex.stop()
         walkieTalkie.stopTransmit()
         bleMesh.stop()
         nearbyMesh.stop()
