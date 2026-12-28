@@ -1,6 +1,7 @@
 package com.baanlink.app.transport
 
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -29,6 +30,7 @@ import android.util.Log
 import com.baanlink.app.model.FamilyConfig
 import com.baanlink.app.model.MeshFrame
 import com.baanlink.app.model.PeerInfo
+import com.baanlink.app.service.BleWakeReceiver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,15 +47,27 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
- * Ultra-Low-Power Native Android BLE Full-Duplex Mesh Transport (v1.2):
- * - Foreground: SCAN_MODE_BALANCED (fast 1-3s auto-discovery without tripping Android 30-min kill rule)
- * - Background: SCAN_MODE_LOW_POWER + Hardware Service-UUID ScanFilter (chip listens while CPU sleeps!)
- * - Adaptive Connection Priority: BALANCED at idle (microamps), auto-boosted to HIGH during Walkie-Talkie/transfer
- * - Scan Throttle Guard: never exceeds 4 startScan() calls per 30s & handles onScanFailed() cleanly
- * - Keep-Alive Heartbeat (40s) & deviceId dedup across Android 15-minute BLE MAC address rotation
+ * Universal Android 8-16 Native BLE Full-Duplex Mesh Transport (v1.3):
+ * Built for Airplane Mode (Bluetooth + GPS only) across 15 years of International, Chinese,
+ * and Local/Budget Android devices (Qualcomm, Exynos, MediaTek, Unisoc, Kirin).
+ *
+ * Key Reliability Guarantees:
+ * 1. Awaits GATT Server onServiceAdded() before starting BLE advertising (no empty-service race).
+ * 2. Packs 128-bit Family UUID + 4-byte Group/Device tag into a single 29-byte Legacy BLE 4.0
+ *    advertisement packet (zero Scan Response dependency; auto-falls back to 21B UUID-only if needed).
+ * 3. Deadlock-proof GATT handshake: 300ms post-connect settle + requestMtu(517) with 1.2s fallback
+ *    timeout (eliminates Android 14/15 Samsung/HONOR onMtuChanged deadlock), GATT cache refresh on
+ *    stale service discovery, and 10s half-open link eviction.
+ * 4. Adaptive Dual-Mode Scanner: starts with Hardware UUID ScanFilter, auto-switches in Foreground
+ *    to Software-Filtered scan after 8s if 0 hits (bypasses buggy MediaTek/Unisoc/HONOR/Exynos
+ *    128-bit hardware filters), and always uses Hardware-Filtered LOW_POWER in Background.
+ * 5. Strictly separates Live Callback Scan (Foreground) from PendingIntent Hardware Wake Scan
+ *    (Background/standby) so hardware filter slots never collide.
  */
 @SuppressLint("MissingPermission")
 class BleDirectMeshManager(
@@ -79,15 +93,25 @@ class BleDirectMeshManager(
     private var txCharacteristic: BluetoothGattCharacteristic? = null
 
     @Volatile
+    private var serviceAddedDeferred: CompletableDeferred<Boolean>? = null
+
+    @Volatile
     private var isAdvertising = false
+
+    @Volatile
+    private var advErrorCode: Int? = null
+
+    @Volatile
+    private var advCompactFallback = false
 
     @Volatile
     private var isScanning = false
 
     @Volatile
-    private var isBackgroundMode = false
+    private var usingSoftwareScanFallback = false
 
-    private var receiverRegistered = false
+    @Volatile
+    private var isBackgroundMode = false
 
     @Volatile
     private var activeConfig: FamilyConfig? = null
@@ -95,8 +119,11 @@ class BleDirectMeshManager(
     @Volatile
     private var running = false
 
+    private var receiverRegistered = false
     private var watchdogJob: Job? = null
+    private var fallbackScanTimerJob: Job? = null
     private var priorityResetJob: Job? = null
+    private val scanHitsCount = AtomicInteger(0)
 
     private val _peers = MutableStateFlow<List<PeerInfo>>(emptyList())
     val peers: StateFlow<List<PeerInfo>> = _peers.asStateFlow()
@@ -107,10 +134,14 @@ class BleDirectMeshManager(
     private class ClientLink(
         val address: String,
         val gatt: BluetoothGatt,
+        val createdAtMs: Long = System.currentTimeMillis(),
         var rxChar: BluetoothGattCharacteristic? = null,
         @Volatile var mtu: Int = 23,
         @Volatile var ready: Boolean = false,
         @Volatile var lastActivityMs: Long = System.currentTimeMillis(),
+        @Volatile var serviceRetryCount: Int = 0,
+        val discoveryStarted: AtomicBoolean = AtomicBoolean(false),
+        var mtuTimeoutJob: Job? = null,
         val writeQueue: Channel<ByteArray> = Channel(Channel.UNLIMITED),
         @Volatile var writeAck: CompletableDeferred<Boolean>? = null,
         var writerJob: Job? = null
@@ -134,8 +165,14 @@ class BleDirectMeshManager(
         stop()
         activeConfig = config
         running = true
+        advErrorCode = null
+        advCompactFallback = false
+        usingSoftwareScanFallback = false
+        scanHitsCount.set(0)
         registerBluetoothReceiver()
-        startBleStack(config)
+        scope.launch(Dispatchers.IO) {
+            startBleStack(config)
+        }
         startWatchdog(config)
     }
 
@@ -143,6 +180,8 @@ class BleDirectMeshManager(
         running = false
         watchdogJob?.cancel()
         watchdogJob = null
+        fallbackScanTimerJob?.cancel()
+        fallbackScanTimerJob = null
         priorityResetJob?.cancel()
         priorityResetJob = null
         unregisterBluetoothReceiver()
@@ -154,8 +193,7 @@ class BleDirectMeshManager(
 
     /**
      * Registers an OS-managed PendingIntent BLE scan filtered strictly to this family's Service UUID.
-     * Even if OEM power managers suspend/kill our process, the Bluetooth chip continues listening
-     * in hardware and wakes BleWakeReceiver whenever a nearby family device advertises.
+     * Used ONLY in Background / Service-death standby so it never collides with the Foreground live scan!
      */
     fun armHardwareWakeScan(config: FamilyConfig) {
         val bt = adapter ?: return
@@ -167,7 +205,7 @@ class BleDirectMeshManager(
                 .build()
             val settings = ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
-                .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH)
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                 .setMatchMode(ScanSettings.MATCH_MODE_STICKY)
                 .build()
             scanner.startScan(listOf(filter), settings, buildHardwareWakePendingIntent())
@@ -185,18 +223,19 @@ class BleDirectMeshManager(
         }
     }
 
-    private fun buildHardwareWakePendingIntent(): android.app.PendingIntent {
-        val intent = Intent(context, com.baanlink.app.service.BleWakeReceiver::class.java)
+    private fun buildHardwareWakePendingIntent(): PendingIntent {
+        val intent = Intent(context, BleWakeReceiver::class.java)
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         } else {
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_UPDATE_CURRENT
         }
-        return android.app.PendingIntent.getBroadcast(context, 4102, intent, flags)
+        return PendingIntent.getBroadcast(context, 4102, intent, flags)
     }
 
     /**
-     * Switches between fast foreground discovery (BALANCED) and ultra-low-power background standby (LOW_POWER).
+     * Switches between fast foreground discovery (BALANCED + auto software fallback)
+     * and ultra-low-power background standby (Hardware-Filtered LOW_POWER).
      */
     fun setBackgroundMode(inBackground: Boolean) {
         if (isBackgroundMode == inBackground) return
@@ -206,15 +245,19 @@ class BleDirectMeshManager(
         if (!running || !bt.isEnabled) return
 
         scope.launch(Dispatchers.IO) {
-            // Re-apply scan mode gently respecting throttle guard
-            restartScanSafely(cfg, bt)
             if (inBackground) {
+                fallbackScanTimerJob?.cancel()
+                usingSoftwareScanFallback = false
                 setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
-                if (cfg.alwaysActiveStandby) armHardwareWakeScan(cfg)
-                _status.value = "BLE โหมดประหยัดไฟ (พร้อมรับ ว.2 + SOS)"
+                // Always use hardware filter in background (Android 8.1+ suppresses unfiltered scan when screen off)
+                restartScanSafely(cfg, bt, useSoftwareFallback = false)
             } else {
-                _status.value = "BLE พร้อมทำงาน (ค้นหาอัตโนมัติ)"
+                // Disarm PendingIntent scan first so it NEVER steals HAL filter slots from Foreground scan!
+                disarmHardwareWakeScan()
+                restartScanSafely(cfg, bt, useSoftwareFallback = false)
+                scheduleForegroundFallbackCheck(cfg)
             }
+            updateStatusTelemetry()
         }
     }
 
@@ -226,9 +269,12 @@ class BleDirectMeshManager(
         val bt = adapter ?: return
         if (!running || !bt.isEnabled) return
         scope.launch(Dispatchers.IO) {
+            if (!isBackgroundMode) {
+                disarmHardwareWakeScan()
+            }
             if (gattServer == null) {
                 try {
-                    setupGattServer(cfg)
+                    setupGattServerAndWait(cfg)
                 } catch (_: Exception) {
                 }
             }
@@ -239,14 +285,18 @@ class BleDirectMeshManager(
                 }
             }
             if (!isScanning) {
-                restartScanSafely(cfg, bt)
+                restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
+                if (!isBackgroundMode && connectedPeerIds.isEmpty()) {
+                    scheduleForegroundFallbackCheck(cfg)
+                }
             }
+            updateStatusTelemetry()
         }
     }
 
     /**
      * Temporarily boosts connected BLE links to HIGH speed during Walkie-Talkie or media transfer,
-     * then automatically returns to low-power BALANCED mode 3 seconds after traffic stops.
+     * then automatically returns to low-power BALANCED mode 3.5 seconds after traffic stops.
      */
     fun boostConnectionPriorityTemporarily() {
         if (clientLinks.isEmpty()) return
@@ -279,14 +329,16 @@ class BleDirectMeshManager(
 
         val cLink = clientLinks[address]
         if (cLink != null && cLink.ready) {
-            val chunks = BleChunker.split(payload, (cLink.mtu - 3).coerceAtMost(509))
+            val chunkPayloadSize = (cLink.mtu - 3).coerceIn(20, 509)
+            val chunks = BleChunker.split(payload, chunkPayloadSize)
             for (chunk in chunks) cLink.writeQueue.trySend(chunk)
             return
         }
 
         val sLink = serverLinks[address]
         if (sLink != null && sLink.subscribed) {
-            val chunks = BleChunker.split(payload, (sLink.mtu - 3).coerceAtMost(509))
+            val chunkPayloadSize = (sLink.mtu - 3).coerceIn(20, 509)
+            val chunks = BleChunker.split(payload, chunkPayloadSize)
             for (chunk in chunks) sLink.notifyQueue.trySend(chunk)
         }
     }
@@ -304,7 +356,6 @@ class BleDirectMeshManager(
      * left over from an earlier rotated BLE MAC address.
      */
     fun updatePeerIdentity(blePeerId: String, deviceId: String, nickname: String) {
-        // Evict stale duplicate links belonging to the same deviceId under an old rotated MAC
         val staleEntries = peerMap.entries.filter { (id, info) ->
             id != blePeerId && info.deviceId == deviceId
         }
@@ -331,21 +382,24 @@ class BleDirectMeshManager(
         }
     }
 
-    private fun startBleStack(config: FamilyConfig) {
+    private suspend fun startBleStack(config: FamilyConfig) {
         val bt = adapter
         if (bt == null || !bt.isEnabled) {
             _status.value = "Bluetooth ปิดอยู่"
             return
         }
         try {
-            setupGattServer(config)
-            startAdvertising(config, bt)
-            restartScanSafely(config, bt)
-            _status.value = if (isBackgroundMode) {
-                "BLE โหมดประหยัดไฟ (พร้อมรับ ว.2 + SOS)"
-            } else {
-                "BLE พร้อมทำงาน (ค้นหาอัตโนมัติ)"
+            if (!isBackgroundMode) {
+                disarmHardwareWakeScan()
             }
+            // Wait for GATT Server service registration before advertising so peers never read an empty table!
+            setupGattServerAndWait(config)
+            startAdvertising(config, bt)
+            restartScanSafely(config, bt, useSoftwareFallback = false)
+            if (!isBackgroundMode) {
+                scheduleForegroundFallbackCheck(config)
+            }
+            updateStatusTelemetry()
         } catch (se: SecurityException) {
             _status.value = "ยังไม่ได้รับสิทธิ์ Bluetooth"
             Log.w(TAG, "Missing BLE permission", se)
@@ -357,6 +411,8 @@ class BleDirectMeshManager(
 
     private fun stopBleStack() {
         val bt = adapter
+        fallbackScanTimerJob?.cancel()
+        fallbackScanTimerJob = null
         try {
             if (isAdvertising) bt?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
         } catch (_: Exception) {
@@ -370,6 +426,7 @@ class BleDirectMeshManager(
         isScanning = false
 
         clientLinks.values.forEach { link ->
+            link.mtuTimeoutJob?.cancel()
             link.writerJob?.cancel()
             link.writeQueue.close()
             try {
@@ -393,6 +450,28 @@ class BleDirectMeshManager(
         }
         gattServer = null
         txCharacteristic = null
+        serviceAddedDeferred?.cancel()
+        serviceAddedDeferred = null
+    }
+
+    /**
+     * If hardware 128-bit UUID filtering yields 0 hits after 8s in Foreground (common on some
+     * HONOR, MediaTek, Unisoc, and older Samsung Bluetooth HALs after Airplane Mode toggle),
+     * automatically switches to Software-Filtered scan so nearby family phones are always found!
+     */
+    private fun scheduleForegroundFallbackCheck(config: FamilyConfig) {
+        fallbackScanTimerJob?.cancel()
+        fallbackScanTimerJob = scope.launch(Dispatchers.IO) {
+            delay(8_000L)
+            if (!running || isBackgroundMode) return@launch
+            if (connectedPeerIds.isNotEmpty() || scanHitsCount.get() > 0) return@launch
+            val bt = adapter ?: return@launch
+            if (!bt.isEnabled) return@launch
+            Log.i(TAG, "0 BLE hits after 8s with HW filter — enabling Compatibility Software Filter scan")
+            usingSoftwareScanFallback = true
+            restartScanSafely(config, bt, useSoftwareFallback = true)
+            updateStatusTelemetry()
+        }
     }
 
     private fun startWatchdog(config: FamilyConfig) {
@@ -400,15 +479,23 @@ class BleDirectMeshManager(
         watchdogJob = scope.launch(Dispatchers.IO) {
             var tick = 0
             while (isActive && running) {
-                delay(20_000L)
+                delay(10_000L)
                 if (!running) break
                 tick++
 
                 val now = System.currentTimeMillis()
-                connectingAddresses.entries.removeIf { now - it.value > 15_000L }
+                connectingAddresses.entries.removeIf { now - it.value > 10_000L }
 
-                // Every 40s: send tiny keep-alive PING on connected links & evict zombie links silent > 100s
-                if (tick % 2 == 0) {
+                // Evict stuck half-open ClientLinks (ready == false for > 10s) so they NEVER block retries!
+                for ((addr, cLink) in clientLinks.entries.toList()) {
+                    if (!cLink.ready && (now - cLink.createdAtMs > HANDSHAKE_TIMEOUT_MS)) {
+                        Log.w(TAG, "Evicting stuck half-open BLE ClientLink: $addr")
+                        cleanupClientLink(addr, cLink.gatt)
+                    }
+                }
+
+                // Every 40s (every 4th 10s tick): send keep-alive PING & evict zombie links silent > 100s
+                if (tick % 4 == 0) {
                     val pingFrame = MeshFrame.Ping(now)
                     for ((addr, cLink) in clientLinks.entries.toList()) {
                         if (cLink.ready) {
@@ -437,25 +524,44 @@ class BleDirectMeshManager(
                     }
                 }
 
-                // Self-heal advertiser & scanner without violating Android's 5-scans/30s rule
-                val bt = adapter
-                if (bt != null && bt.isEnabled) {
-                    if (!isAdvertising) {
-                        try {
-                            startAdvertising(config, bt)
-                        } catch (_: Exception) {
+                // Every 20s: self-heal advertiser & scanner without violating Android's 5-scans/30s rule
+                if (tick % 2 == 0) {
+                    val bt = adapter
+                    if (bt != null && bt.isEnabled) {
+                        if (gattServer == null) {
+                            try {
+                                setupGattServerAndWait(config)
+                            } catch (_: Exception) {
+                            }
                         }
-                    }
-                    if (!isScanning && connectedPeerIds.size < MAX_BLE_PEERS) {
-                        restartScanSafely(config, bt)
+                        if (!isAdvertising) {
+                            try {
+                                startAdvertising(config, bt)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (!isScanning && connectedPeerIds.size < MAX_BLE_PEERS) {
+                            restartScanSafely(
+                                config,
+                                bt,
+                                useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode
+                            )
+                        }
+                        updateStatusTelemetry()
                     }
                 }
             }
         }
     }
 
-    private fun setupGattServer(config: FamilyConfig) {
-        gattServer?.close()
+    private suspend fun setupGattServerAndWait(config: FamilyConfig) {
+        try {
+            gattServer?.close()
+        } catch (_: Exception) {
+        }
+        val deferred = CompletableDeferred<Boolean>()
+        serviceAddedDeferred = deferred
+
         val server = bluetoothManager?.openGattServer(context, gattServerCallback) ?: return
         val service = BluetoothGattService(config.bleServiceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
@@ -477,17 +583,27 @@ class BleDirectMeshManager(
 
         service.addCharacteristic(rxChar)
         service.addCharacteristic(txChar)
-        server.addService(service)
 
         gattServer = server
         txCharacteristic = txChar
+
+        val added = server.addService(service)
+        if (added) {
+            withTimeoutOrNull(800L) { deferred.await() }
+        }
     }
 
     private fun startAdvertising(config: FamilyConfig, bt: BluetoothAdapter) {
         val advertiser = bt.bluetoothLeAdvertiser
         if (advertiser == null) {
-            _status.value = "เครื่องนี้ไม่รองรับ BLE Advertise (รับสแกนอย่างเดียว)"
+            isAdvertising = false
+            advErrorCode = -1
+            updateStatusTelemetry()
             return
+        }
+        try {
+            advertiser.stopAdvertising(advertiseCallback)
+        } catch (_: Exception) {
         }
         val useLowPower = config.batterySaverMode || isBackgroundMode
         val settings = AdvertiseSettings.Builder()
@@ -499,29 +615,45 @@ class BleDirectMeshManager(
             .setConnectable(true)
             .build()
 
-        val advData = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .addServiceUuid(ParcelUuid(config.bleServiceUuid))
-            .build()
+        val payload4Bytes = buildBeaconMfgPayload(config.groupId, config.deviceId)
 
-        val shortIdBytes = config.deviceId.take(6).toByteArray(StandardCharsets.UTF_8)
-        val scanResp = AdvertiseData.Builder()
-            .setIncludeDeviceName(false)
-            .addManufacturerData(MANUFACTURER_ID, shortIdBytes)
-            .build()
-
-        advertiser.startAdvertising(settings, advData, scanResp, advertiseCallback)
+        if (!advCompactFallback) {
+            // Single 29-byte Legacy BLE 4.0 Packet: Flags(3) + 128-bit UUID(18) + MfgData(8) = 29B <= 31B!
+            // Zero Scan Response round-trip required -> works reliably on ALL chipsets & Airplane Mode!
+            val advData = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(ParcelUuid(config.bleServiceUuid))
+                .addManufacturerData(MANUFACTURER_ID, payload4Bytes)
+                .build()
+            advertiser.startAdvertising(settings, advData, advertiseCallback)
+        } else {
+            // Fallback for rare legacy chips that inject extra overhead: UUID-only primary (21B) + ScanResp
+            val advData = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceUuid(ParcelUuid(config.bleServiceUuid))
+                .build()
+            val scanResp = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .addManufacturerData(MANUFACTURER_ID, payload4Bytes)
+                .build()
+            advertiser.startAdvertising(settings, advData, scanResp, advertiseCallback)
+        }
     }
 
     @Synchronized
-    private fun restartScanSafely(config: FamilyConfig, bt: BluetoothAdapter) {
+    private fun restartScanSafely(
+        config: FamilyConfig,
+        bt: BluetoothAdapter,
+        useSoftwareFallback: Boolean = false
+    ) {
         val scanner = bt.bluetoothLeScanner ?: return
         val now = System.currentTimeMillis()
         while (scanStartHistory.isNotEmpty() && now - scanStartHistory.first() > 32_000L) {
             scanStartHistory.removeFirst()
         }
         if (scanStartHistory.size >= 4) {
-            // Respect Android's 5-scans-per-30s hard throttle limit!
             Log.d(TAG, "Deferring BLE scan restart to avoid OS throttling")
             return
         }
@@ -532,11 +664,16 @@ class BleDirectMeshManager(
         }
         isScanning = false
 
-        val filter = ScanFilter.Builder()
-            .setServiceUuid(ParcelUuid(config.bleServiceUuid))
-            .build()
+        val filters = if (useSoftwareFallback && !isBackgroundMode) {
+            emptyList()
+        } else {
+            listOf(
+                ScanFilter.Builder()
+                    .setServiceUuid(ParcelUuid(config.bleServiceUuid))
+                    .build()
+            )
+        }
 
-        // Hardware-filtered LOW_POWER in background keeps CPU asleep & never triggers Android's 30-min kill!
         val scanMode = if (config.batterySaverMode || isBackgroundMode) {
             ScanSettings.SCAN_MODE_LOW_POWER
         } else {
@@ -550,23 +687,76 @@ class BleDirectMeshManager(
             .build()
 
         try {
-            scanner.startScan(listOf(filter), settings, scanCallback)
+            scanner.startScan(filters, settings, scanCallback)
             scanStartHistory.addLast(now)
             isScanning = true
+            updateStatusTelemetry()
         } catch (e: Exception) {
             isScanning = false
             _status.value = "BLE Scan ผิดพลาด: ${e.message?.take(28)}"
         }
     }
 
+    private fun updateStatusTelemetry() {
+        val bt = adapter
+        if (bt == null || !bt.isEnabled) {
+            _status.value = "Bluetooth ปิดอยู่"
+            return
+        }
+        val connected = connectedPeerIds.size
+        val advPart = when {
+            isAdvertising -> "ส่ง ✓"
+            advErrorCode == -1 -> "รับสแกนอย่างเดียว"
+            advErrorCode != null -> "ส่ง error($advErrorCode)"
+            else -> "กำลังเริ่มส่ง"
+        }
+        val scanPart = when {
+            !isScanning -> "สแกนพักอยู่"
+            isBackgroundMode -> "ประหยัดไฟ ✓"
+            usingSoftwareScanFallback -> "โหมดเข้ากันได้ (พบ ${scanHitsCount.get()})"
+            else -> "สแกน ✓ (พบ ${scanHitsCount.get()})"
+        }
+        val linkPart = if (connected > 0) " • เชื่อมแล้ว $connected" else ""
+        _status.value = "$advPart • $scanPart$linkPart"
+    }
+
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             isAdvertising = true
+            advErrorCode = null
+            updateStatusTelemetry()
         }
 
         override fun onStartFailure(errorCode: Int) {
             isAdvertising = false
-            Log.w(TAG, "BLE Advertise failed: $errorCode")
+            advErrorCode = errorCode
+            Log.w(TAG, "BLE Advertise failed: $errorCode (compactFallback=$advCompactFallback)")
+            updateStatusTelemetry()
+
+            val cfg = activeConfig ?: return
+            val bt = adapter ?: return
+            if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE && !advCompactFallback) {
+                advCompactFallback = true
+                scope.launch(Dispatchers.IO) {
+                    delay(400L)
+                    if (running && bt.isEnabled) {
+                        try {
+                            startAdvertising(cfg, bt)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } else if (errorCode == ADVERTISE_FAILED_INTERNAL_ERROR || errorCode == ADVERTISE_FAILED_TOO_MANY_ADVERTISERS) {
+                scope.launch(Dispatchers.IO) {
+                    delay(3_000L)
+                    if (running && bt.isEnabled && !isAdvertising) {
+                        try {
+                            startAdvertising(cfg, bt)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -577,10 +767,10 @@ class BleDirectMeshManager(
             Log.w(TAG, "BLE onScanFailed: $errorCode")
             val cfg = activeConfig ?: return
             scope.launch(Dispatchers.IO) {
-                delay(10_000L)
+                delay(6_000L)
                 val bt = adapter
                 if (running && bt != null && bt.isEnabled && !isScanning) {
-                    restartScanSafely(cfg, bt)
+                    restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
                 }
             }
         }
@@ -588,28 +778,37 @@ class BleDirectMeshManager(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val cfg = activeConfig ?: return
             if (!running) return
+            val record = result.scanRecord ?: return
+
+            // Verify this beacon belongs to OUR family group (essential in software-fallback mode!)
+            val mfg = record.getManufacturerSpecificData(MANUFACTURER_ID)
+            val uuidMatches = record.serviceUuids?.any { it.uuid == cfg.bleServiceUuid } == true
+            val mfgGroupMatches = mfg != null && matchesGroupTag(mfg, cfg.groupId)
+            if (!uuidMatches && !mfgGroupMatches) return
+
             val device = result.device ?: return
             val addr = device.address ?: return
+
+            scanHitsCount.incrementAndGet()
+            updateStatusTelemetry()
 
             if (connectedPeerIds.size >= MAX_BLE_PEERS) return
             if (clientLinks.containsKey(addr) || serverLinks.containsKey(addr)) return
             val prevAttempt = connectingAddresses[addr]
-            if (prevAttempt != null && System.currentTimeMillis() - prevAttempt < 12_000L) return
+            if (prevAttempt != null && System.currentTimeMillis() - prevAttempt < DIAL_COOLDOWN_MS) return
 
-            val mfg = result.scanRecord?.getManufacturerSpecificData(MANUFACTURER_ID)
-            val remoteShortId = mfg?.let { String(it, StandardCharsets.UTF_8) }
+            val myTag = buildBeaconMfgPayload(cfg.groupId, cfg.deviceId)
+            val remoteDevTag = if (mfg != null && mfg.size >= 4) {
+                ((mfg[2].toInt() and 0xFF) shl 8) or (mfg[3].toInt() and 0xFF)
+            } else -1
+            val myDevTag = ((myTag[2].toInt() and 0xFF) shl 8) or (myTag[3].toInt() and 0xFF)
 
-            // If we already hold an active connection to this exact remoteShortId (pre-MAC rotation), skip!
-            if (remoteShortId != null && peerMap.values.any { it.connected && it.deviceId?.startsWith(remoteShortId) == true }) {
-                return
-            }
-
-            val myShortId = cfg.deviceId.take(6)
+            // Deterministic tie-breaker so only 1 phone initiates fast while the other acts as GATT server
             connectingAddresses[addr] = System.currentTimeMillis()
-            val delayMs = if (remoteShortId != null && myShortId > remoteShortId) {
-                Random.nextLong(150L, 450L)
+            val delayMs = if (remoteDevTag >= 0 && myDevTag > remoteDevTag) {
+                Random.nextLong(120L, 350L)
             } else {
-                Random.nextLong(2200L, 3800L)
+                Random.nextLong(1800L, 3000L)
             }
 
             scope.launch(Dispatchers.IO) {
@@ -620,6 +819,7 @@ class BleDirectMeshManager(
                     return@launch
                 }
                 try {
+                    Log.d(TAG, "Connecting GATT to nearby family peer $addr (rssi=${result.rssi})")
                     val gatt = device.connectGatt(context, false, gattClientCallback, BluetoothDevice.TRANSPORT_LE)
                     if (gatt != null) {
                         clientLinks[addr] = ClientLink(address = addr, gatt = gatt)
@@ -641,33 +841,76 @@ class BleDirectMeshManager(
         }
     }
 
+    private fun startDiscoverServicesOnce(link: ClientLink) {
+        if (!link.discoveryStarted.compareAndSet(false, true)) return
+        link.mtuTimeoutJob?.cancel()
+        link.mtuTimeoutJob = null
+        try {
+            val started = link.gatt.discoverServices()
+            if (!started) {
+                Log.w(TAG, "discoverServices() returned false for ${link.address}")
+                cleanupClientLink(link.address, link.gatt, shortRetry = true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "discoverServices() threw for ${link.address}: ${e.message}")
+            cleanupClientLink(link.address, link.gatt, shortRetry = true)
+        }
+    }
+
+    /**
+     * Best-effort hidden Android BluetoothGatt.refresh() to clear stale GATT tables after Airplane Mode toggles.
+     */
+    private fun refreshGattCache(gatt: BluetoothGatt) {
+        try {
+            val method = gatt.javaClass.getMethod("refresh")
+            method.invoke(gatt)
+        } catch (_: Exception) {
+        }
+    }
+
     private val gattClientCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             val addr = gatt.device.address ?: return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 connectingAddresses.remove(addr)
-                try {
-                    // Start BALANCED to save battery; boosts to HIGH automatically on PTT/transfer
-                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
-                    gatt.requestMtu(517)
-                } catch (_: Exception) {
-                    try {
-                        gatt.discoverServices()
+                val link = clientLinks[addr] ?: return
+                Log.d(TAG, "GATT connected to $addr; negotiating MTU with deadlock-proof fallback")
+
+                // Golden 300ms settle delay for Samsung/HONOR/MediaTek/Android 8-16 before GATT ops
+                link.mtuTimeoutJob?.cancel()
+                link.mtuTimeoutJob = scope.launch(Dispatchers.IO) {
+                    delay(300L)
+                    if (!running || clientLinks[addr] !== link) return@launch
+                    val mtuQueued = try {
+                        gatt.requestMtu(517)
                     } catch (_: Exception) {
+                        false
+                    }
+                    if (!mtuQueued) {
+                        startDiscoverServicesOnce(link)
+                        return@launch
+                    }
+                    // Android 14/15 deadlock guard: if OS already auto-negotiated MTU and never fires
+                    // onMtuChanged(), proceed directly to discoverServices() after 1.2s!
+                    delay(1_200L)
+                    if (running && clientLinks[addr] === link && !link.discoveryStarted.get()) {
+                        Log.d(TAG, "onMtuChanged fallback triggered for $addr -> calling discoverServices()")
+                        startDiscoverServicesOnce(link)
                     }
                 }
             } else {
-                cleanupClientLink(addr, gatt)
+                Log.w(TAG, "GATT client state=$newState status=$status for $addr")
+                val wasReady = clientLinks[addr]?.ready == true
+                cleanupClientLink(addr, gatt, shortRetry = !wasReady)
             }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             val addr = gatt.device.address ?: return
-            clientLinks[addr]?.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
-            try {
-                gatt.discoverServices()
-            } catch (_: Exception) {
-            }
+            val link = clientLinks[addr] ?: return
+            link.mtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 23
+            Log.d(TAG, "MTU negotiated for $addr: ${link.mtu} (status=$status)")
+            startDiscoverServicesOnce(link)
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -675,27 +918,51 @@ class BleDirectMeshManager(
             val addr = gatt.device.address ?: return
             val link = clientLinks[addr] ?: return
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                cleanupClientLink(addr, gatt)
+                cleanupClientLink(addr, gatt, shortRetry = true)
                 return
             }
             val service = gatt.getService(cfg.bleServiceUuid)
             val rxChar = service?.getCharacteristic(CHAR_RX_UUID)
             val txChar = service?.getCharacteristic(CHAR_TX_UUID)
             if (rxChar == null || txChar == null) {
-                cleanupClientLink(addr, gatt)
+                if (link.serviceRetryCount == 0) {
+                    // Clear potentially stale GATT cache (very common after Airplane Mode toggle) & retry once
+                    link.serviceRetryCount = 1
+                    Log.w(TAG, "Family GATT service missing on $addr — refreshing GATT cache & retrying once")
+                    refreshGattCache(gatt)
+                    scope.launch(Dispatchers.IO) {
+                        delay(500L)
+                        if (running && clientLinks[addr] === link && !link.ready) {
+                            try {
+                                gatt.discoverServices()
+                            } catch (_: Exception) {
+                                cleanupClientLink(addr, gatt, shortRetry = true)
+                            }
+                        }
+                    }
+                    return
+                }
+                cleanupClientLink(addr, gatt, shortRetry = true)
                 return
             }
             link.rxChar = rxChar
             gatt.setCharacteristicNotification(txChar, true)
             val cccd = txChar.getDescriptor(CCCD_UUID)
             if (cccd != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    gatt.writeDescriptor(cccd)
+                val wrote = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothGatt.GATT_SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        @Suppress("DEPRECATION")
+                        gatt.writeDescriptor(cccd)
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+                if (!wrote) {
+                    markClientReady(link)
                 }
             } else {
                 markClientReady(link)
@@ -708,7 +975,7 @@ class BleDirectMeshManager(
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 markClientReady(link)
             } else {
-                cleanupClientLink(addr, gatt)
+                cleanupClientLink(addr, gatt, shortRetry = true)
             }
         }
 
@@ -746,7 +1013,16 @@ class BleDirectMeshManager(
     private fun markClientReady(link: ClientLink) {
         if (link.ready) return
         link.ready = true
+        link.mtuTimeoutJob?.cancel()
+        link.mtuTimeoutJob = null
         link.lastActivityMs = System.currentTimeMillis()
+
+        // Only adjust connection priority AFTER service discovery & CCCD subscription finished cleanly!
+        try {
+            link.gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+        } catch (_: Exception) {
+        }
+
         val peerId = PEER_PREFIX + link.address
         peerMap[peerId] = PeerInfo(
             endpointId = peerId,
@@ -756,6 +1032,7 @@ class BleDirectMeshManager(
             transport = "BLE"
         )
         emitPeers()
+        updateStatusTelemetry()
 
         link.writerJob = scope.launch(Dispatchers.IO) {
             for (chunk in link.writeQueue) {
@@ -792,10 +1069,15 @@ class BleDirectMeshManager(
         onPeerConnected(peerId)
     }
 
-    private fun cleanupClientLink(addr: String, gatt: BluetoothGatt) {
-        connectingAddresses.remove(addr)
+    private fun cleanupClientLink(addr: String, gatt: BluetoothGatt, shortRetry: Boolean = false) {
+        if (shortRetry) {
+            connectingAddresses[addr] = System.currentTimeMillis() - (DIAL_COOLDOWN_MS - 2_500L)
+        } else {
+            connectingAddresses.remove(addr)
+        }
         val link = clientLinks.remove(addr)
         link?.ready = false
+        link?.mtuTimeoutJob?.cancel()
         link?.writerJob?.cancel()
         link?.writeQueue?.close()
         try {
@@ -809,9 +1091,14 @@ class BleDirectMeshManager(
             reassembler.clearPeer(peerId)
             emitPeers()
         }
+        updateStatusTelemetry()
     }
 
     private val gattServerCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+            serviceAddedDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             val addr = device.address ?: return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
@@ -827,6 +1114,7 @@ class BleDirectMeshManager(
                     reassembler.clearPeer(peerId)
                     emitPeers()
                 }
+                updateStatusTelemetry()
             }
         }
 
@@ -896,6 +1184,7 @@ class BleDirectMeshManager(
             transport = "BLE"
         )
         emitPeers()
+        updateStatusTelemetry()
 
         sLink.notifierJob = scope.launch(Dispatchers.IO) {
             for (chunk in sLink.notifyQueue) {
@@ -939,7 +1228,7 @@ class BleDirectMeshManager(
         peerMap[peerId]?.let { p ->
             peerMap[peerId] = p.copy(lastSeenMs = now)
         }
-        if (frame is MeshFrame.Ping) return // Keep-alive handled silently
+        if (frame is MeshFrame.Ping) return
         onFrameReceived(peerId, frame)
     }
 
@@ -959,7 +1248,7 @@ class BleDirectMeshManager(
                     BluetoothAdapter.STATE_ON -> {
                         _status.value = "Bluetooth เปิดแล้ว กำลังเริ่ม BLE..."
                         scope.launch(Dispatchers.IO) {
-                            delay(1200L)
+                            delay(1_200L)
                             if (running && activeConfig?.groupId == cfg.groupId) {
                                 startBleStack(cfg)
                             }
@@ -977,6 +1266,7 @@ class BleDirectMeshManager(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
+                @Suppress("DEPRECATION")
                 context.registerReceiver(bluetoothReceiver, filter)
             }
             receiverRegistered = true
@@ -1001,12 +1291,39 @@ class BleDirectMeshManager(
 
     companion object {
         private const val TAG = "BleDirectMesh"
-        const val PEER_PREFIX = "ble:"
-        private const val MAX_BLE_PEERS = 4
+        private const val PEER_PREFIX = "ble:"
+        private const val MANUFACTURER_ID = 0xBAAA
+        private const val MAX_BLE_PEERS = 7
+        private const val DIAL_COOLDOWN_MS = 8_000L
+        private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val ZOMBIE_TIMEOUT_MS = 100_000L
-        private const val MANUFACTURER_ID = 0x424C
-        private val CHAR_RX_UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
-        private val CHAR_TX_UUID = UUID.fromString("0000b102-0000-1000-8000-00805f9b34fb")
-        private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        private val CHAR_RX_UUID: UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
+        private val CHAR_TX_UUID: UUID = UUID.fromString("0000b102-0000-1000-8000-00805f9b34fb")
+        private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /**
+         * Builds a compact 4-byte manufacturer beacon payload:
+         * [0..1] = 16-bit family group hash, [2..3] = 16-bit device tie-breaker hash.
+         * Fits alongside a 128-bit Service UUID inside a single 29-byte Legacy BLE 4.0 packet!
+         */
+        fun buildBeaconMfgPayload(groupId: String, deviceId: String): ByteArray {
+            val gHash = groupId.hashCode()
+            val dHash = deviceId.hashCode()
+            return byteArrayOf(
+                ((gHash ushr 8) and 0xFF).toByte(),
+                (gHash and 0xFF).toByte(),
+                ((dHash ushr 8) and 0xFF).toByte(),
+                (dHash and 0xFF).toByte()
+            )
+        }
+
+        fun matchesGroupTag(mfgPayload: ByteArray, groupId: String): Boolean {
+            if (mfgPayload.size < 2) return false
+            val gHash = groupId.hashCode()
+            val b0 = ((gHash ushr 8) and 0xFF).toByte()
+            val b1 = (gHash and 0xFF).toByte()
+            return mfgPayload[0] == b0 && mfgPayload[1] == b1
+        }
     }
 }

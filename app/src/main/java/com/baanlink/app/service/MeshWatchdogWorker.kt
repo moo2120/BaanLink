@@ -30,10 +30,8 @@ class MeshWatchdogWorker(
             return Result.success()
         }
 
-        // Always keep hardware-offloaded BLE PendingIntent scan armed while in standby
-        app.syncCoordinator.bleMesh.armHardwareWakeScan(cfg)
-
         if (!MeshForegroundService.isRunning) {
+            app.syncCoordinator.bleMesh.armHardwareWakeScan(cfg)
             try {
                 MeshForegroundService.start(applicationContext, forceRestart = false)
             } catch (e: Exception) {

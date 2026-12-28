@@ -78,7 +78,6 @@ class MeshForegroundService : Service() {
         if (cfg != null && cfg.alwaysActiveStandby) {
             app.familyPrefs.recordServiceHeartbeat()
             MeshWatchdogWorker.schedule(this)
-            coordinator.bleMesh.armHardwareWakeScan(cfg)
             startHeartbeatLoop(app)
         }
 

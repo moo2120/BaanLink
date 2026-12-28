@@ -14,6 +14,10 @@ enum class OemVendor {
     OPPO_REALME_ONEPLUS,
     VIVO,
     SAMSUNG,
+    TRANSSION_TECNO_INFINIX_ITEL,
+    ASUS,
+    SONY,
+    LENOVO_ZTE_MEIZU,
     STANDARD_ANDROID
 }
 
@@ -27,10 +31,11 @@ data class OemStandbyProfile(
 )
 
 /**
- * Thailand-market Android OEM background-standby detector & direct settings intent launcher.
- * Covers HONOR (MagicOS), Huawei (EMUI), Xiaomi/Redmi/POCO (HyperOS/MIUI),
- * OPPO/OnePlus/realme (ColorOS/OxygenOS), vivo/iQOO (Funtouch/OriginOS), Samsung (One UI),
- * and Stock Android (Pixel, Nothing, Motorola, Sony).
+ * Comprehensive Thailand-market Android OEM background-standby detector & settings launcher
+ * covering 15 years of International, Chinese, and Local/Budget brands sold in Thailand:
+ * HONOR, HUAWEI, Xiaomi/Redmi/POCO, OPPO/realme/OnePlus, vivo/iQOO, Samsung,
+ * TECNO/Infinix/itel (Transsion), ASUS, Sony, Lenovo/ZTE/nubia/Meizu,
+ * Google Pixel, Motorola, Nokia/HMD, Nothing, Wiko, Sharp, HTC, LG, AIS LAVA, True SMART, dtac.
  */
 object OemPowerHelper {
 
@@ -104,6 +109,55 @@ object OemPowerHelper {
                     "ล็อกการ์ด BaanLink ในหน้าแอปที่เปิดล่าสุด"
                 )
             )
+            "tecno" in m || "infinix" in m || "itel" in m || "transsion" in m -> OemStandbyProfile(
+                vendor = OemVendor.TRANSSION_TECNO_INFINIX_ITEL,
+                brandDisplayName = when {
+                    "infinix" in m -> "Infinix (XOS)"
+                    "itel" in m -> "itel"
+                    else -> "TECNO (HiOS)"
+                },
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า จัดการเปิดอัตโนมัติ (HiOS/XOS)",
+                summaryReason = "Phone Master บน TECNO / Infinix / itel จะหยุดแอปเบื้องหลังและปิดบลูทูธเมื่อหน้าจอดับ",
+                stepsThai = listOf(
+                    "เปิดอนุญาต \"เปิดอัตโนมัติ (Auto-start)\" ให้ BaanLink ใน Phone Master",
+                    "ไปที่ ข้อมูลแอป BaanLink → แบตเตอรี่ → เลือก \"ไม่จำกัด (Unrestricted)\"",
+                    "ล็อกการ์ด BaanLink ในหน้าแอปที่เปิดล่าสุด"
+                )
+            )
+            "asus" in m -> OemStandbyProfile(
+                vendor = OemVendor.ASUS,
+                brandDisplayName = "ASUS (ZenUI / ROG)",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า Auto-start Manager (ASUS)",
+                summaryReason = "ASUS Mobile Manager ปิดการเริ่มทำงานเบื้องหลังอัตโนมัติเป็นค่าเริ่มต้น",
+                stepsThai = listOf(
+                    "เปิดอนุญาต BaanLink ในเมนู \"Auto-start Manager\"",
+                    "ตั้งค่าแบตเตอรี่ของแอปเป็น \"ไม่จำกัด (Unrestricted)\""
+                )
+            )
+            "sony" in m -> OemStandbyProfile(
+                vendor = OemVendor.SONY,
+                brandDisplayName = "Sony Xperia",
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า แบตเตอรี่ของแอป (Xperia)",
+                summaryReason = "โหมด STAMINA บน Xperia จะระงับการสแกนเบื้องหลังเมื่อแบตลดลง",
+                stepsThai = listOf(
+                    "ตั้งค่าแบตเตอรี่ของ BaanLink เป็น \"ไม่จำกัด (Unrestricted)\"",
+                    "หากใช้โหมด STAMINA ให้ยกเว้น BaanLink ออกจากรายการประหยัดไฟ"
+                )
+            )
+            "lenovo" in m || "zte" in m || "nubia" in m || "meizu" in m -> OemStandbyProfile(
+                vendor = OemVendor.LENOVO_ZTE_MEIZU,
+                brandDisplayName = manufacturer.ifBlank { brand }.ifBlank { "Android" },
+                needsExtraOemStep = true,
+                actionButtonLabel = "เปิดหน้า แบตเตอรี่และเบื้องหลัง",
+                summaryReason = "ระบบจัดการพลังงานของเครื่องรุ่นนี้อาจหยุดแอปเมื่อปัดเคลียร์หรือจอดับนาน",
+                stepsThai = listOf(
+                    "ตั้งค่าแบตเตอรี่ของ BaanLink เป็น \"ไม่จำกัด / ไม่อนุญาตให้พักแอป\"",
+                    "เปิดสิทธิ์ \"เริ่มต้นอัตโนมัติ (Autostart)\" หากมีในหน้าตั้งค่าเครื่อง"
+                )
+            )
             "samsung" in m -> OemStandbyProfile(
                 vendor = OemVendor.SAMSUNG,
                 brandDisplayName = "Samsung (One UI)",
@@ -117,10 +171,10 @@ object OemPowerHelper {
             )
             else -> OemStandbyProfile(
                 vendor = OemVendor.STANDARD_ANDROID,
-                brandDisplayName = manufacturer.ifBlank { "Android" },
+                brandDisplayName = manufacturer.ifBlank { brand }.ifBlank { "Android" },
                 needsExtraOemStep = false,
                 actionButtonLabel = "เปิดหน้าข้อมูลแอป",
-                summaryReason = "เครื่องรุ่นนี้ใช้มาตรฐาน Android แค่กดอนุญาตปุ่มด้านบนก็พร้อมทำงานตลอดเวลาแล้ว",
+                summaryReason = "เครื่องรุ่นนี้ใช้มาตรฐาน Android (เช่น Pixel, Motorola, Nokia, Nothing, Wiko, Local Brand) แค่กดอนุญาตปุ่มด้านบนก็พร้อมทำงานตลอดเวลาแล้ว",
                 stepsThai = listOf(
                     "กดปุ่ม \"อนุญาตทำงานเบื้องหลัง\" ด้านบนให้ขึ้นเครื่องหมายถูกสีเขียว"
                 )
@@ -198,11 +252,24 @@ object OemPowerHelper {
                 componentIntent("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
                 componentIntent("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity")
             )
+            OemVendor.TRANSSION_TECNO_INFINIX_ITEL -> listOf(
+                componentIntent("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+                componentIntent("com.transsion.phonemaster", "com.transsion.phonemaster.autostart.AutoStartActivity"),
+                componentIntent("com.itel.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+            )
+            OemVendor.ASUS -> listOf(
+                componentIntent("com.asus.mobilemanager", "com.asus.mobilemanager.powersaver.PowerSaverSettings"),
+                componentIntent("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"),
+                componentIntent("com.asus.mobilemanager", "com.asus.mobilemanager.MainActivity")
+            )
             OemVendor.SAMSUNG -> listOf(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")),
                 componentIntent("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
                 componentIntent("com.samsung.android.sm", "com.samsung.android.sm.battery.ui.BatteryActivity")
             )
+            OemVendor.SONY,
+            OemVendor.LENOVO_ZTE_MEIZU,
             OemVendor.STANDARD_ANDROID -> listOf(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
             )

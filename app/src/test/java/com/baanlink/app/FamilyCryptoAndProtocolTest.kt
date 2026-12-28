@@ -242,9 +242,32 @@ class FamilyCryptoAndProtocolTest {
         assertEquals(com.baanlink.app.service.OemVendor.SAMSUNG, samsung.vendor)
         assertTrue(samsung.needsExtraOemStep)
 
-        val pixel = com.baanlink.app.service.OemPowerHelper.detectProfile("Google", "google")
-        assertEquals(com.baanlink.app.service.OemVendor.STANDARD_ANDROID, pixel.vendor)
-        assertFalse(pixel.needsExtraOemStep)
+        val tecno = com.baanlink.app.service.OemPowerHelper.detectProfile("TECNO", "TECNO")
+        assertEquals(com.baanlink.app.service.OemVendor.TRANSSION_TECNO_INFINIX_ITEL, tecno.vendor)
+        assertTrue(tecno.needsExtraOemStep)
+
+        val asus = com.baanlink.app.service.OemPowerHelper.detectProfile("asus", "asus")
+        assertEquals(com.baanlink.app.service.OemVendor.ASUS, asus.vendor)
+        assertTrue(asus.needsExtraOemStep)
+
+        val sony = com.baanlink.app.service.OemPowerHelper.detectProfile("Sony", "Sony")
+        assertEquals(com.baanlink.app.service.OemVendor.SONY, sony.vendor)
+        assertTrue(sony.needsExtraOemStep)
+
+        val localBrand = com.baanlink.app.service.OemPowerHelper.detectProfile("LAVA", "AIS")
+        assertEquals(com.baanlink.app.service.OemVendor.STANDARD_ANDROID, localBrand.vendor)
+        assertFalse(localBrand.needsExtraOemStep)
+    }
+
+    @Test
+    fun bleBeaconMfgPayloadMatchesSameGroupOnly() {
+        val payload = com.baanlink.app.transport.BleDirectMeshManager.buildBeaconMfgPayload(
+            groupId = "fam-group-alpha",
+            deviceId = "dev-honor-v3"
+        )
+        assertEquals(4, payload.size)
+        assertTrue(com.baanlink.app.transport.BleDirectMeshManager.matchesGroupTag(payload, "fam-group-alpha"))
+        assertFalse(com.baanlink.app.transport.BleDirectMeshManager.matchesGroupTag(payload, "fam-group-other"))
     }
 
     @Test

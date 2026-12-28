@@ -441,7 +441,6 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         if (enabled && cfg != null) {
             startNetworking(forceRestart = false)
             com.baanlink.app.service.MeshWatchdogWorker.schedule(app)
-            coordinator.bleMesh.armHardwareWakeScan(cfg)
             showBanner("เปิดโหมดเฝ้ารับสัญญาณตลอดเวลาแล้ว")
         } else {
             com.baanlink.app.service.MeshWatchdogWorker.cancel(app)
