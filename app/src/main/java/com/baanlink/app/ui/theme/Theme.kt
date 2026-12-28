@@ -13,9 +13,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import com.baanlink.app.R
 import com.baanlink.app.model.AppFontScalePreset
 
 object EmilMotion {
@@ -25,12 +28,31 @@ object EmilMotion {
     const val PRESS_SCALE = 0.97f
 }
 
+/**
+ * Bundled OFL IBM Plex Sans Thai (Thai + Latin + numerals) so typography looks 100% consistent
+ * and senior-legible across Samsung, HONOR, Xiaomi, OPPO, Vivo, and Pixel — completely offline.
+ */
+val BaanFontFamily = FontFamily(
+    Font(R.font.ibm_plex_sans_thai_regular, FontWeight.Normal),
+    Font(R.font.ibm_plex_sans_thai_medium, FontWeight.Medium),
+    Font(R.font.ibm_plex_sans_thai_semibold, FontWeight.SemiBold),
+    Font(R.font.ibm_plex_sans_thai_bold, FontWeight.Bold),
+    Font(R.font.ibm_plex_sans_thai_bold, FontWeight.ExtraBold)
+)
+
 @Immutable
 data class BaanPalette(
     val isDark: Boolean,
     val canvas: Color,
+    val canvasTop: Color,
+    val canvasBottom: Color,
+    val canvasGlow: Color,
     val surface: Color,
     val surfaceMuted: Color,
+    val glassBar: Color,
+    val glassHighlightTop: Color,
+    val glassBorderBottom: Color,
+    val glassSheenTop: Color,
     val hairline: Color,
     val textPrimary: Color,
     val textSecondary: Color,
@@ -51,58 +73,78 @@ data class BaanPalette(
     val dmBg: Color
 )
 
+/**
+ * Calm macOS Liquid Glass Light Palette:
+ * Luminous frosted porcelain surfaces with crisp specular rims and WCAG AAA ink contrast
+ * designed for effortless elderly legibility (warm, clear, zero sci-fi glare).
+ */
 private val LightBaanPalette = BaanPalette(
     isDark = false,
-    canvas = Color(0xFFF6F6F3),
-    surface = Color(0xFFFFFFFF),
-    surfaceMuted = Color(0xFFECECE7),
-    hairline = Color(0x140F172A),
-    textPrimary = Color(0xFF111827),
-    textSecondary = Color(0xFF4B5563),
-    textTertiary = Color(0xFF6B7280),
-    tealPrimary = Color(0xFF0F766E),
-    tealDark = Color(0xFF115E59),
-    tealSoft = Color(0xFFE6F6F4),
+    canvas = Color(0xFFEFF3F8),
+    canvasTop = Color(0xFFF7FAFD),
+    canvasBottom = Color(0xFFE7EEF6),
+    canvasGlow = Color(0x160A7E74),
+    surface = Color(0xEBFFFFFF),
+    surfaceMuted = Color(0xCCE5ECF5),
+    glassBar = Color(0xF2FAFDFE),
+    glassHighlightTop = Color(0xFFFFFFFF),
+    glassBorderBottom = Color(0x220F172A),
+    glassSheenTop = Color(0x52FFFFFF),
+    hairline = Color(0x1A0F172A),
+    textPrimary = Color(0xFF0F172A),
+    textSecondary = Color(0xFF475569),
+    textTertiary = Color(0xFF64748B),
+    tealPrimary = Color(0xFF0A7E74),
+    tealDark = Color(0xFF0E5E58),
+    tealSoft = Color(0xE0DFF4F1),
     safeGreen = Color(0xFF15803D),
-    safeBg = Color(0xFFE7F7ED),
+    safeBg = Color(0xE5E3F6EA),
     sosRed = Color(0xFFDC2626),
-    sosBg = Color(0xFFFDECEC),
+    sosBg = Color(0xEBFCE8E8),
     radioAmber = Color(0xFFD97706),
-    radioBg = Color(0xFFFEF3E0),
+    radioBg = Color(0xEBFEF2DB),
     radioOnBg = Color(0xFF92400E),
     nostrBlue = Color(0xFF1D4ED8),
-    nostrBg = Color(0xFFEAF1FE),
+    nostrBg = Color(0xE5E6EFFD),
     dmPurple = Color(0xFF6D28D9),
-    dmBg = Color(0xFFF1ECFE)
+    dmBg = Color(0xE8EFE9FD)
 )
 
 /**
- * High-contrast AMOLED Dark Palette (saves 25-40% display power on OLED phones like S23 Ultra
- * while staying crisp and glare-free for elderly eyes at night).
+ * High-contrast Smoked Liquid Glass AMOLED Dark Palette:
+ * Deep obsidian-slate backdrop with subtle frosted glass sheen and crisp high-contrast ink
+ * (saves display power on OLED phones while staying gentle on elderly eyes at night).
  */
 private val DarkBaanPalette = BaanPalette(
     isDark = true,
-    canvas = Color(0xFF0B0E13),
-    surface = Color(0xFF151A22),
-    surfaceMuted = Color(0xFF202632),
-    hairline = Color(0x1FFFFFFF),
-    textPrimary = Color(0xFFF3F4F6),
-    textSecondary = Color(0xFFA7B0BE),
-    textTertiary = Color(0xFF7B8596),
-    tealPrimary = Color(0xFF14B8A6),
+    canvas = Color(0xFF0A0E14),
+    canvasTop = Color(0xFF111824),
+    canvasBottom = Color(0xFF070A0F),
+    canvasGlow = Color(0x1814B8A6),
+    surface = Color(0xDB161D28),
+    surfaceMuted = Color(0xCC212A39),
+    glassBar = Color(0xEB131A24),
+    glassHighlightTop = Color(0x3DFFFFFF),
+    glassBorderBottom = Color(0x14FFFFFF),
+    glassSheenTop = Color(0x18FFFFFF),
+    hairline = Color(0x22FFFFFF),
+    textPrimary = Color(0xFFF4F7FB),
+    textSecondary = Color(0xFFA9B4C4),
+    textTertiary = Color(0xFF7D889A),
+    tealPrimary = Color(0xFF2DD4BF),
     tealDark = Color(0xFF5EEAD4),
-    tealSoft = Color(0xFF122C2B),
+    tealSoft = Color(0xD911302E),
     safeGreen = Color(0xFF22C55E),
-    safeBg = Color(0xFF10281B),
-    sosRed = Color(0xFFEF4444),
-    sosBg = Color(0xFF2F1417),
+    safeBg = Color(0xD9102A1C),
+    sosRed = Color(0xFFF87171),
+    sosBg = Color(0xE0341519),
     radioAmber = Color(0xFFF59E0B),
-    radioBg = Color(0xFF2E220D),
+    radioBg = Color(0xE031230D),
     radioOnBg = Color(0xFFFCD34D),
     nostrBlue = Color(0xFF60A5FA),
-    nostrBg = Color(0xFF14233C),
-    dmPurple = Color(0xFF8B5CF6),
-    dmBg = Color(0xFF23193B)
+    nostrBg = Color(0xD9142540),
+    dmPurple = Color(0xFFA78BFA),
+    dmBg = Color(0xD9251A3E)
 )
 
 val LocalBaanColors = staticCompositionLocalOf { LightBaanPalette }
@@ -116,65 +158,91 @@ object BaanTheme {
 }
 
 /**
- * Balanced typography calibrated for clamped scaling so it stays crisp at 1.0x AND never overflows at 2.0x.
+ * Balanced IBM Plex Sans Thai typography with generous Thai tone-mark line heights,
+ * calibrated for clamped scaling so it stays crisp at 1.0x AND never overflows at 2.0x.
  */
 private val BaanTypography = Typography(
-    headlineLarge = TextStyle(
-        fontSize = 25.sp,
-        lineHeight = 31.sp,
-        fontWeight = FontWeight.ExtraBold,
+    displayLarge = TextStyle(
+        fontFamily = BaanFontFamily,
+        fontSize = 34.sp,
+        lineHeight = 42.sp,
+        fontWeight = FontWeight.Bold,
         letterSpacing = (-0.5).sp
     ),
-    headlineSmall = TextStyle(
-        fontSize = 19.sp,
-        lineHeight = 24.sp,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = (-0.35).sp
+    headlineLarge = TextStyle(
+        fontFamily = BaanFontFamily,
+        fontSize = 26.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.4).sp
     ),
-    titleLarge = TextStyle(
+    headlineMedium = TextStyle(
+        fontFamily = BaanFontFamily,
+        fontSize = 22.sp,
+        lineHeight = 29.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 19.sp,
-        lineHeight = 24.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.25).sp
     ),
+    titleLarge = TextStyle(
+        fontFamily = BaanFontFamily,
+        fontSize = 19.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp
+    ),
     titleMedium = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.Bold
+        lineHeight = 23.sp,
+        fontWeight = FontWeight.SemiBold
     ),
     titleSmall = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 15.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.Bold
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.SemiBold
     ),
     bodyLarge = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 16.sp,
-        lineHeight = 22.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.Normal
     ),
     bodyMedium = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 21.sp,
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 13.sp,
-        lineHeight = 18.sp,
+        lineHeight = 19.sp,
         fontWeight = FontWeight.Normal
     ),
     labelLarge = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 14.sp,
-        lineHeight = 19.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold
     ),
     labelMedium = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 12.sp,
-        lineHeight = 16.sp,
+        lineHeight = 17.sp,
         fontWeight = FontWeight.SemiBold
     ),
     labelSmall = TextStyle(
+        fontFamily = BaanFontFamily,
         fontSize = 11.sp,
-        lineHeight = 15.sp,
+        lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
     )
 )

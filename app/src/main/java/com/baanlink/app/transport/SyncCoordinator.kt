@@ -91,6 +91,7 @@ class SyncCoordinator(
     )
 
     val nostrClient: NostrRelayClient = NostrRelayClient(
+        context = context,
         scope = scope,
         onEncryptedEnvelopeReceived = ::handleNostrEnvelope,
         onEventPublishedAck = ::handleNostrPublishedAck,
@@ -671,10 +672,12 @@ class SyncCoordinator(
                 delay(60_000L)
                 if (startedGroupId == null) break
                 minutesElapsed++
-                _presenceTick.value = System.currentTimeMillis()
+                if (_isAppInForeground.value) {
+                    _presenceTick.value = System.currentTimeMillis()
+                }
 
                 val cfg = prefs.currentConfig ?: continue
-                val heartbeatPeriodMin = if (_isAppInForeground.value) 2 else 3
+                val heartbeatPeriodMin = if (_isAppInForeground.value) 2 else 5
                 if (minutesElapsed % heartbeatPeriodMin == 0) {
                     if (nostrClient.hasConnectedRelay) {
                         publishNostrPresenceNow(cfg)
@@ -732,6 +735,6 @@ class SyncCoordinator(
     }
 
     companion object {
-        private const val NOSTR_ONLINE_WINDOW_MS = 6 * 60_000L
+        private const val NOSTR_ONLINE_WINDOW_MS = 8 * 60_000L
     }
 }

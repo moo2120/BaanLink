@@ -139,7 +139,7 @@ class MeshForegroundService : Service() {
         if (heartbeatJob?.isActive == true) return
         heartbeatJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(60_000L)
+                delay(180_000L)
                 if (app.familyPrefs.isAlwaysActiveStandby && app.familyPrefs.currentConfig != null) {
                     app.familyPrefs.recordServiceHeartbeat()
                 }

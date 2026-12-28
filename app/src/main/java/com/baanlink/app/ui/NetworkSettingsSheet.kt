@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -146,6 +147,7 @@ fun NetworkSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .padding(bottom = 36.dp),
@@ -784,13 +786,10 @@ fun NetworkSettingsSheet(
 
 @Composable
 private fun SettingsCard(content: @Composable () -> Unit) {
-    val colors = BaanTheme.colors
-    Surface(
+    LiquidGlassSurface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-        border = BorderStroke(1.dp, colors.hairline)
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             content()

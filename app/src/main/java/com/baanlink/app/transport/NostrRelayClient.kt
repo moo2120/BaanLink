@@ -1,5 +1,9 @@
 package com.baanlink.app.transport
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.baanlink.app.crypto.NostrCrypto
 import com.baanlink.app.crypto.NostrEvent
@@ -22,20 +26,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Multi-relay NIP-01 Nostr client over OkHttp WebSockets.
  * Uses NIP-78 kind=30078 parameterized replaceable events keyed by ["d", messageId]
  * and grouped by ["t", familyTopicTag] so public relays store messages for offline family pickup.
+ * Battery-optimized: 55s WebSocket keepalive + ConnectivityManager network awareness so Airplane Mode
+ * incurs zero periodic reconnect wakeups and reconnects in <1s the moment internet returns.
  */
 class NostrRelayClient(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val onEncryptedEnvelopeReceived: (envelope: String, eventId: String) -> Unit,
     private val onEventPublishedAck: (messageId: String) -> Unit,
     private val onAnyRelayConnected: () -> Unit
 ) {
+    private val connectivityManager =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
     private val okHttp = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
+        .pingInterval(55, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
@@ -44,6 +55,8 @@ class NostrRelayClient(
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
     private val eventIdToMessageId = ConcurrentHashMap<String, String>()
     private val statusMap = ConcurrentHashMap<String, RelayStatus>()
+    private val hasNetwork = AtomicBoolean(true)
+    private var networkCallbackRegistered = false
 
     private val _relayStatuses = MutableStateFlow<List<RelayStatus>>(emptyList())
     val relayStatuses: StateFlow<List<RelayStatus>> = _relayStatuses.asStateFlow()
@@ -57,20 +70,84 @@ class NostrRelayClient(
     val hasConnectedRelay: Boolean
         get() = statusMap.values.any { it.connected }
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            hasNetwork.set(true)
+            if (running) ensureConnected()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val prev = hasNetwork.getAndSet(online)
+            if (online && !prev && running) {
+                ensureConnected()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val stillOnline = checkNetworkAvailable()
+            hasNetwork.set(stillOnline)
+            if (!stillOnline) {
+                // Stop retry timers immediately in Airplane Mode / offline to save battery
+                reconnectJobs.values.forEach { it.cancel() }
+                reconnectJobs.clear()
+            }
+        }
+    }
+
+    private fun checkNetworkAvailable(): Boolean {
+        return try {
+            val cm = connectivityManager ?: return true
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        try {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+        networkCallbackRegistered = false
+    }
+
     fun start(config: FamilyConfig) {
         stop()
         activeConfig = config
         running = true
+        hasNetwork.set(checkNetworkAvailable())
+        registerNetworkCallback()
         statusMap.clear()
+        val online = hasNetwork.get()
         for (url in config.relays) {
-            statusMap[url] = RelayStatus(url = url, connected = false)
-            connectRelay(url, config, attempt = 0)
+            statusMap[url] = RelayStatus(
+                url = url,
+                connected = false,
+                lastError = if (online) null else "ออฟไลน์ (รอเน็ต)"
+            )
+            if (online) {
+                connectRelay(url, config, attempt = 0)
+            }
         }
         emitStatuses()
     }
 
     fun stop() {
         running = false
+        unregisterNetworkCallback()
         reconnectJobs.values.forEach { it.cancel() }
         reconnectJobs.clear()
         sockets.values.forEach {
@@ -85,11 +162,14 @@ class NostrRelayClient(
     }
 
     /**
-     * Immediately retries any currently disconnected relays (e.g., on network change or resume).
+     * Immediately retries any currently disconnected relays when internet is available.
      */
     fun ensureConnected() {
         val cfg = activeConfig ?: return
         if (!running) return
+        val online = checkNetworkAvailable()
+        hasNetwork.set(online)
+        if (!online) return
         for (url in cfg.relays) {
             val st = statusMap[url]
             if (st == null || (!st.connected && sockets[url] == null)) {
@@ -228,11 +308,16 @@ class NostrRelayClient(
 
     private fun scheduleReconnect(url: String, config: FamilyConfig, nextAttempt: Int) {
         if (!running) return
+        if (!checkNetworkAvailable()) {
+            hasNetwork.set(false)
+            updateStatus(url, false, "ออฟไลน์ (รอเน็ต)")
+            return
+        }
         reconnectJobs[url]?.cancel()
-        val backoffMs = (5_000L * (1 shl nextAttempt.coerceAtMost(3))).coerceAtMost(30_000L)
+        val backoffMs = (5_000L * (1 shl nextAttempt.coerceAtMost(3))).coerceAtMost(45_000L)
         reconnectJobs[url] = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
-            if (running && activeConfig?.groupId == config.groupId) {
+            if (running && hasNetwork.get() && activeConfig?.groupId == config.groupId) {
                 connectRelay(url, config, nextAttempt)
             }
         }

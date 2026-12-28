@@ -259,7 +259,7 @@ class FamilyPrefs(context: Context) {
         private const val KEY_LAST_SERVICE_HEARTBEAT = "last_service_heartbeat"
         private const val KEY_GRACEFUL_STOP = "graceful_stop"
         private const val KEY_UNEXPECTED_KILL = "unexpected_kill"
-        private const val UNEXPECTED_KILL_THRESHOLD_MS = 4 * 60_000L
+        private const val UNEXPECTED_KILL_THRESHOLD_MS = 9 * 60_000L
 
         val DEFAULT_RELAYS = listOf(
             "wss://relay.damus.io",

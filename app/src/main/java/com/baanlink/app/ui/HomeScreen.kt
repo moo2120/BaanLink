@@ -239,14 +239,15 @@ fun HomeScreen(
         }
     }
 
+    LiquidGlassBackground {
     Scaffold(
-        containerColor = colors.canvas,
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surface)
+                    .background(colors.glassBar)
                     .statusBarsPadding()
             ) {
                 // Compact 1-row Top Bar (~52dp) with Dark/Light shortcut + Settings
@@ -470,91 +471,92 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            // Auto-hide Bottom Tabs while keyboard is open to maximize Chat reading space (+68dp!)
+            // Auto-hide Floating Liquid Glass Dock while keyboard is open to maximize Chat reading space (+68dp!)
             if (!imeVisible || activeTab != MainTab.CHAT) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.surface)
                         .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(colors.hairline)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(26.dp),
+                        containerColor = colors.glassBar,
+                        shadowElevation = 6.dp
                     ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            val accent = when (tab) {
-                                MainTab.CHAT -> colors.tealPrimary
-                                MainTab.RADIO -> colors.radioAmber
-                                MainTab.EMERGENCY -> colors.sosRed
-                            }
-                            val softBg = when (tab) {
-                                MainTab.CHAT -> colors.tealSoft
-                                MainTab.RADIO -> colors.radioBg
-                                MainTab.EMERGENCY -> colors.sosBg
-                            }
-                            val badge = if (tab == MainTab.CHAT && totalChatUnread > 0) totalChatUnread else 0
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MainTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val accent = when (tab) {
+                                    MainTab.CHAT -> colors.tealPrimary
+                                    MainTab.RADIO -> colors.radioAmber
+                                    MainTab.EMERGENCY -> colors.sosRed
+                                }
+                                val softBg = when (tab) {
+                                    MainTab.CHAT -> colors.tealSoft
+                                    MainTab.RADIO -> colors.radioBg
+                                    MainTab.EMERGENCY -> colors.sosBg
+                                }
+                                val badge = if (tab == MainTab.CHAT && totalChatUnread > 0) totalChatUnread else 0
 
-                            TactileCard(
-                                onClick = { activeTab = tab },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp),
-                                containerColor = if (selected) softBg else Color.Transparent,
-                                borderColor = if (selected) accent.copy(alpha = 0.25f) else Color.Transparent,
-                                shadowElevation = 0.dp,
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Column(
+                                TactileCard(
+                                    onClick = { activeTab = tab },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp, horizontal = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp),
+                                    containerColor = if (selected) softBg else Color.Transparent,
+                                    borderColor = if (selected) accent.copy(alpha = 0.28f) else Color.Transparent,
+                                    shadowElevation = 0.dp,
+                                    shape = RoundedCornerShape(20.dp)
                                 ) {
-                                    Box {
-                                        Icon(
-                                            imageVector = tab.icon,
-                                            contentDescription = tab.label,
-                                            tint = if (selected) accent else colors.textSecondary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        if (badge > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .background(colors.sosRed, CircleShape)
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (badge > 9) "9+" else "$badge",
-                                                    color = Color.White,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                                                )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Box {
+                                            Icon(
+                                                imageVector = tab.icon,
+                                                contentDescription = tab.label,
+                                                tint = if (selected) accent else colors.textSecondary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            if (badge > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .background(colors.sosRed, CircleShape)
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (badge > 9) "9+" else "$badge",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                                                    )
+                                                }
                                             }
                                         }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            color = if (selected) accent else colors.textSecondary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = tab.label,
-                                        color = if (selected) accent else colors.textSecondary,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                         }
@@ -633,6 +635,7 @@ fun HomeScreen(
                 )
             }
         }
+    }
     }
 
     if (showSosDialog) {
@@ -1105,9 +1108,9 @@ private fun ChatTabContent(
             }
         }
 
-        // Compact Spacious Composer Bar (~52dp instead of 78dp!)
+        // Compact Spacious Liquid Glass Composer Bar
         Surface(
-            color = colors.surface,
+            color = colors.glassBar,
             border = BorderStroke(1.dp, colors.hairline),
             modifier = Modifier.fillMaxWidth()
         ) {

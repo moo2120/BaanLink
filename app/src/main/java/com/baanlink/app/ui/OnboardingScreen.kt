@@ -1,6 +1,7 @@
 package com.baanlink.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,13 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddHome
@@ -34,22 +40,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.baanlink.app.ui.theme.BaanTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun OnboardingScreen(
     darkMode: Boolean,
@@ -58,6 +70,11 @@ fun OnboardingScreen(
     onJoinFamily: (inviteUri: String, nickname: String) -> String?
 ) {
     val colors = BaanTheme.colors
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val manualSectionRequester = remember { BringIntoViewRequester() }
+    val createSectionRequester = remember { BringIntoViewRequester() }
+
     var nickname by remember { mutableStateOf("") }
     var familyName by remember { mutableStateOf("บ้านของเรา") }
     var manualInviteCode by remember { mutableStateOf("") }
@@ -68,16 +85,22 @@ fun OnboardingScreen(
 
     val quickNames = listOf("พ่อ", "แม่", "ลูก", "พี่", "น้อง", "ตา/ยาย")
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = colors.canvas
-    ) {
+    LaunchedEffect(showManualJoin, showCreateForm) {
+        if (showManualJoin || showCreateForm) {
+            delay(120L)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    LiquidGlassBackground {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
@@ -86,9 +109,9 @@ fun OnboardingScreen(
             ) {
                 TactileCard(
                     onClick = onToggleDarkMode,
-                    modifier = Modifier.size(42.dp),
-                    containerColor = colors.surfaceMuted,
-                    shadowElevation = 0.dp,
+                    modifier = Modifier.size(44.dp),
+                    containerColor = colors.surface,
+                    shadowElevation = 2.dp,
                     shape = CircleShape
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -104,8 +127,13 @@ fun OnboardingScreen(
 
             Box(
                 modifier = Modifier
-                    .size(70.dp)
-                    .background(colors.tealPrimary, CircleShape),
+                    .size(72.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(colors.tealPrimary, colors.tealDark)
+                        ),
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -130,12 +158,9 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            Surface(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surface,
-                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                border = BorderStroke(1.dp, colors.hairline)
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text("1. ชื่อของคุณในวงครอบครัว", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
@@ -149,10 +174,11 @@ fun OnboardingScreen(
                         placeholder = { Text("แตะเลือกด้านล่าง หรือพิมพ์ชื่อเล่น") },
                         textStyle = MaterialTheme.typography.bodyLarge,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -173,12 +199,9 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Surface(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surface,
-                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                border = BorderStroke(1.dp, colors.hairline)
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text("2. เริ่มใช้งานวงครอบครัว", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
@@ -197,7 +220,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.tealPrimary)
                     ) {
                         Icon(Icons.Default.AddHome, contentDescription = null, tint = Color.White)
@@ -206,32 +229,48 @@ fun OnboardingScreen(
                     }
 
                     if (showCreateForm) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = familyName,
-                            onValueChange = { familyName = it },
-                            label = { Text("ชื่อวงครอบครัว") },
-                            textStyle = MaterialTheme.typography.bodyLarge,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                val cleanNick = nickname.trim()
-                                if (cleanNick.isEmpty()) {
-                                    errorMessage = "กรุณาใส่ชื่อของคุณ"
-                                } else {
-                                    onCreateFamily(familyName.ifBlank { "บ้านของเรา" }, cleanNick)
-                                }
-                            },
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp)
+                                .bringIntoViewRequester(createSectionRequester)
                         ) {
-                            Text("ยืนยันสร้างวงและรับ QR", fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = familyName,
+                                onValueChange = { familyName = it },
+                                label = { Text("ชื่อวงครอบครัว") },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusEvent { state ->
+                                        if (state.isFocused) {
+                                            coroutineScope.launch {
+                                                delay(220L)
+                                                createSectionRequester.bringIntoView()
+                                            }
+                                        }
+                                    },
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    val cleanNick = nickname.trim()
+                                    if (cleanNick.isEmpty()) {
+                                        errorMessage = "กรุณาใส่ชื่อของคุณ"
+                                    } else {
+                                        onCreateFamily(familyName.ifBlank { "บ้านของเรา" }, cleanNick)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Text("ยืนยันสร้างวงและรับ QR", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
@@ -249,7 +288,7 @@ fun OnboardingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.5.dp, colors.tealPrimary)
                     ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = colors.tealPrimary)
@@ -265,41 +304,58 @@ fun OnboardingScreen(
                                 showManualJoin = !showManualJoin
                                 showCreateForm = false
                             },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Text("หรือวางโค้ดเชิญด้วยตัวเอง")
                         }
                     }
 
                     if (showManualJoin) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = manualInviteCode,
-                            onValueChange = {
-                                manualInviteCode = it
-                                errorMessage = null
-                            },
-                            label = { Text("วางโค้ด baanlink://v1?...") },
-                            modifier = Modifier.fillMaxWidth(),
-                            maxLines = 3,
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                val cleanNick = nickname.trim()
-                                if (cleanNick.isEmpty()) {
-                                    errorMessage = "กรุณาใส่ชื่อของคุณ"
-                                } else {
-                                    errorMessage = onJoinFamily(manualInviteCode, cleanNick)
-                                }
-                            },
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp)
+                                .bringIntoViewRequester(manualSectionRequester)
                         ) {
-                            Text("เข้าร่วมวง", fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = manualInviteCode,
+                                onValueChange = {
+                                    manualInviteCode = it
+                                    errorMessage = null
+                                },
+                                label = { Text("วางโค้ด baanlink://v1?...") },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusEvent { state ->
+                                        if (state.isFocused) {
+                                            coroutineScope.launch {
+                                                delay(220L)
+                                                manualSectionRequester.bringIntoView()
+                                            }
+                                        }
+                                    },
+                                maxLines = 3,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    val cleanNick = nickname.trim()
+                                    if (cleanNick.isEmpty()) {
+                                        errorMessage = "กรุณาใส่ชื่อของคุณ"
+                                    } else {
+                                        errorMessage = onJoinFamily(manualInviteCode, cleanNick)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Text("เข้าร่วมวง", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -315,6 +371,8 @@ fun OnboardingScreen(
                     textAlign = TextAlign.Center
                 )
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 

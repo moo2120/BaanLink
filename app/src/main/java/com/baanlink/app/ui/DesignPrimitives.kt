@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -21,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -37,6 +41,77 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Calm macOS Liquid Glass ambient backdrop: gentle porcelain mist (light) or smoked obsidian (dark)
+ * with a soft top-corner daylight tint — zero busy patterns or sci-fi neon so seniors read effortlessly.
+ */
+@Composable
+fun LiquidGlassBackground(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val colors = BaanTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(colors.canvasTop, colors.canvas, colors.canvasBottom)
+                )
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(colors.canvasGlow, Color.Transparent),
+                        center = Offset(220f, 120f),
+                        radius = 860f
+                    )
+                )
+        )
+        content()
+    }
+}
+
+/**
+ * macOS-inspired frosted Liquid Glass surface with subtle top specular rim highlight.
+ * Uses pure Compose brushes (zero GPU blur jank on Android 8-16 budget phones) while keeping
+ * high WCAG contrast for elderly readability.
+ */
+@Composable
+fun LiquidGlassSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(22.dp),
+    containerColor: Color = BaanTheme.colors.surface,
+    shadowElevation: Dp = 4.dp,
+    content: @Composable () -> Unit
+) {
+    val colors = BaanTheme.colors
+    val rimBrush = Brush.verticalGradient(
+        colors = listOf(colors.glassHighlightTop, colors.glassBorderBottom)
+    )
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = containerColor,
+        shadowElevation = if (colors.isDark) 0.dp else shadowElevation,
+        border = BorderStroke(1.dp, rimBrush)
+    ) {
+        Box(
+            modifier = Modifier.background(
+                Brush.verticalGradient(
+                    0.0f to colors.glassSheenTop,
+                    0.38f to Color.Transparent
+                )
+            )
+        ) {
+            content()
+        }
+    }
+}
+
 @Composable
 fun TactileCard(
     onClick: () -> Unit,
@@ -44,10 +119,11 @@ fun TactileCard(
     containerColor: Color = BaanTheme.colors.surface,
     borderColor: Color = BaanTheme.colors.hairline,
     borderWidth: Dp = 1.dp,
-    shape: Shape = RoundedCornerShape(16.dp),
-    shadowElevation: Dp = 1.dp,
+    shape: Shape = RoundedCornerShape(18.dp),
+    shadowElevation: Dp = 2.dp,
     content: @Composable () -> Unit
 ) {
+    val colors = BaanTheme.colors
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -56,6 +132,15 @@ fun TactileCard(
         animationSpec = tween(durationMillis = EmilMotion.PRESS_MS, easing = EmilMotion.EaseOut),
         label = "tactile_scale"
     )
+
+    val borderStroke = when {
+        borderColor == Color.Transparent -> null
+        borderColor == colors.hairline -> BorderStroke(
+            borderWidth,
+            Brush.verticalGradient(listOf(colors.glassHighlightTop, colors.glassBorderBottom))
+        )
+        else -> BorderStroke(borderWidth, borderColor)
+    }
 
     Surface(
         modifier = modifier
@@ -70,8 +155,8 @@ fun TactileCard(
             },
         shape = shape,
         color = containerColor,
-        shadowElevation = if (BaanTheme.colors.isDark) 0.dp else shadowElevation,
-        border = BorderStroke(borderWidth, borderColor)
+        shadowElevation = if (colors.isDark) 0.dp else shadowElevation,
+        border = borderStroke
     ) {
         content()
     }
@@ -86,7 +171,7 @@ fun MemberAvatar(
 ) {
     val colors = BaanTheme.colors
     val palette = listOf(
-        Color(0xFF0F766E),
+        Color(0xFF0A7E74),
         Color(0xFF1D4ED8),
         Color(0xFF6D28D9),
         Color(0xFFB45309),

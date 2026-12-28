@@ -138,6 +138,9 @@ class BleDirectMeshManager(
     private var priorityResetJob: Job? = null
     private val scanHitsCount = AtomicInteger(0)
 
+    @Volatile
+    private var lastScanTelemetryMs: Long = 0L
+
     private val _peers = MutableStateFlow<List<PeerInfo>>(emptyList())
     val peers: StateFlow<List<PeerInfo>> = _peers.asStateFlow()
 
@@ -260,7 +263,7 @@ class BleDirectMeshManager(
 
     /**
      * Switches between fast foreground discovery (BALANCED + auto software fallback)
-     * and ultra-low-power background standby (Hardware-Filtered LOW_POWER).
+     * and ultra-low-power background standby (Hardware-Filtered LOW_POWER scan + LOW_POWER advertise + LOW_POWER conn).
      */
     fun setBackgroundMode(inBackground: Boolean) {
         if (isBackgroundMode == inBackground) return
@@ -270,19 +273,32 @@ class BleDirectMeshManager(
         if (!running || !bt.isEnabled) return
 
         scope.launch(Dispatchers.IO) {
-            if (inBackground) {
-                fallbackScanTimerJob?.cancel()
-                usingSoftwareScanFallback = false
-                setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
-                // Always use hardware filter in background (Android 8.1+ suppresses unfiltered scan when screen off)
-                restartScanSafely(cfg, bt, useSoftwareFallback = false)
-            } else {
-                // Disarm PendingIntent scan first so it NEVER steals HAL filter slots from Foreground scan!
-                disarmHardwareWakeScan()
-                restartScanSafely(cfg, bt, useSoftwareFallback = false)
-                scheduleForegroundFallbackCheck(cfg)
+            stackMutex.withLock {
+                if (!running || !bt.isEnabled) return@withLock
+                if (inBackground) {
+                    fallbackScanTimerJob?.cancel()
+                    usingSoftwareScanFallback = false
+                    setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER)
+                    // Restart advertiser too so it genuinely drops from BALANCED+HIGH to LOW_POWER+MEDIUM!
+                    try {
+                        startAdvertising(cfg, bt)
+                    } catch (_: Exception) {
+                    }
+                    // Always use hardware filter in background (Android 8.1+ suppresses unfiltered scan when screen off)
+                    restartScanSafely(cfg, bt, useSoftwareFallback = false)
+                } else {
+                    // Disarm PendingIntent scan first so it NEVER steals HAL filter slots from Foreground scan!
+                    disarmHardwareWakeScan()
+                    setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                    try {
+                        startAdvertising(cfg, bt)
+                    } catch (_: Exception) {
+                    }
+                    restartScanSafely(cfg, bt, useSoftwareFallback = false)
+                    scheduleForegroundFallbackCheck(cfg)
+                }
+                updateStatusTelemetry()
             }
-            updateStatusTelemetry()
         }
     }
 
@@ -324,7 +340,7 @@ class BleDirectMeshManager(
 
     /**
      * Temporarily boosts connected BLE links to HIGH speed during Walkie-Talkie or media transfer,
-     * then automatically returns to low-power BALANCED mode 3.5 seconds after traffic stops.
+     * then automatically returns to LOW_POWER (background) or BALANCED (foreground) 3.5s after traffic stops.
      */
     fun boostConnectionPriorityTemporarily() {
         if (clientLinks.isEmpty()) return
@@ -332,7 +348,12 @@ class BleDirectMeshManager(
         priorityResetJob?.cancel()
         priorityResetJob = scope.launch(Dispatchers.IO) {
             delay(3_500L)
-            setAllClientPriorities(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+            val restPriority = if (isBackgroundMode) {
+                BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+            } else {
+                BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+            }
+            setAllClientPriorities(restPriority)
         }
     }
 
@@ -537,11 +558,13 @@ class BleDirectMeshManager(
     private fun startWatchdog(config: FamilyConfig) {
         watchdogJob?.cancel()
         watchdogJob = scope.launch(Dispatchers.IO) {
-            var tick = 0
+            var lastPingMs = System.currentTimeMillis()
+            var lastHealMs = System.currentTimeMillis()
             while (isActive && running) {
-                delay(10_000L)
+                val hasHalfOpen = clientLinks.values.any { !it.ready }
+                val sleepMs = if (isBackgroundMode && !hasHalfOpen) 30_000L else 10_000L
+                delay(sleepMs)
                 if (!running) break
-                tick++
 
                 val now = System.currentTimeMillis()
                 connectingAddresses.entries.removeIf { now - it.value > 10_000L }
@@ -554,8 +577,10 @@ class BleDirectMeshManager(
                     }
                 }
 
-                // Every 40s (every 4th 10s tick): send keep-alive PING & evict zombie links silent > 100s
-                if (tick % 4 == 0) {
+                // Keep-alive PING: 40s in foreground, 60s in background; evict zombie links silent > 130s
+                val pingIntervalMs = if (isBackgroundMode) 60_000L else 40_000L
+                if (now - lastPingMs >= pingIntervalMs) {
+                    lastPingMs = now
                     val pingFrame = MeshFrame.Ping(now)
                     for ((addr, cLink) in clientLinks.entries.toList()) {
                         if (cLink.ready) {
@@ -586,8 +611,10 @@ class BleDirectMeshManager(
                     }
                 }
 
-                // Every 20s: self-heal advertiser & scanner without violating Android's 5-scans/30s rule
-                if (tick % 2 == 0) {
+                // Self-heal advertiser & scanner: 20s foreground, 60s background
+                val healIntervalMs = if (isBackgroundMode) 60_000L else 20_000L
+                if (now - lastHealMs >= healIntervalMs) {
+                    lastHealMs = now
                     val bt = adapter
                     if (bt != null && bt.isEnabled) {
                         stackMutex.withLock {
@@ -696,7 +723,10 @@ class BleDirectMeshManager(
                 if (useLowPower) AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
                 else AdvertiseSettings.ADVERTISE_MODE_BALANCED
             )
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setTxPowerLevel(
+                if (useLowPower) AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM
+                else AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
+            )
             .setConnectable(true)
             .build()
 
@@ -874,8 +904,12 @@ class BleDirectMeshManager(
             val device = result.device ?: return
             val addr = device.address ?: return
 
-            scanHitsCount.incrementAndGet()
-            updateStatusTelemetry()
+            val hits = scanHitsCount.incrementAndGet()
+            val nowMs = System.currentTimeMillis()
+            if (!isBackgroundMode && (hits == 1 || nowMs - lastScanTelemetryMs >= 2_500L)) {
+                lastScanTelemetryMs = nowMs
+                updateStatusTelemetry()
+            }
 
             if (connectedPeerIds.size >= MAX_BLE_PEERS) return
             if (clientLinks.containsKey(addr) || serverLinks.containsKey(addr)) return
@@ -1125,7 +1159,10 @@ class BleDirectMeshManager(
 
         // Only adjust connection priority AFTER service discovery & CCCD subscription finished cleanly!
         try {
-            link.gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+            link.gatt.requestConnectionPriority(
+                if (isBackgroundMode) BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
+            )
         } catch (_: Exception) {
         }
 
@@ -1512,7 +1549,7 @@ class BleDirectMeshManager(
         private const val MAX_BLE_PEERS = 7
         private const val DIAL_COOLDOWN_MS = 8_000L
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
-        private const val ZOMBIE_TIMEOUT_MS = 100_000L
+        private const val ZOMBIE_TIMEOUT_MS = 135_000L
         private const val PTT_STALE_DROP_MS = 1_500L
 
         private val CHAR_RX_UUID: UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
