@@ -250,7 +250,8 @@ data class PeerInfo(
 data class RelayStatus(
     val url: String,
     val connected: Boolean,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val isStandby: Boolean = false
 )
 
 data class RadioHealth(

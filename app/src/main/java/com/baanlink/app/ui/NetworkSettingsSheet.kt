@@ -701,13 +701,34 @@ fun NetworkSettingsSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.Cloud, contentDescription = null, tint = colors.nostrBlue)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Nostr Public Relays", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Nostr Relays (หลัก 3 + สำรอง 5)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { editingRelays = !editingRelays }) {
                         Text(if (editingRelays) "ปิด" else "แก้ไข")
                     }
                 }
+                Text(
+                    text = "เปิดใช้งานพร้อมกันสูงสุด 3 แห่งเพื่อประหยัดแบต หากตัวหลักล่มจะสลับไปใช้ตัวสำรองให้อัตโนมัติ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 relays.forEach { relay ->
+                    val dotColor = when {
+                        relay.connected -> colors.safeGreen
+                        relay.isStandby -> colors.offlineIcon
+                        else -> colors.offlineDot
+                    }
+                    val labelText = when {
+                        relay.connected -> "ออนไลน์"
+                        relay.isStandby -> "สำรอง (พัก)"
+                        else -> relay.lastError?.take(18) ?: "ออฟไลน์"
+                    }
+                    val labelColor = when {
+                        relay.connected -> colors.safeGreen
+                        relay.isStandby -> colors.textTertiary
+                        else -> colors.offlineText
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -719,22 +740,22 @@ fun NetworkSettingsSheet(
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
-                                    .background(if (relay.connected) colors.safeGreen else Color(0xFF9CA3AF), CircleShape)
+                                    .background(dotColor, CircleShape)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = relay.url.removePrefix("wss://"),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary,
+                                color = if (relay.isStandby) colors.textSecondary else colors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (relay.connected) "ออนไลน์" else "ออฟไลน์",
+                            text = labelText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (relay.connected) colors.safeGreen else colors.textSecondary
+                            color = labelColor
                         )
                     }
                 }

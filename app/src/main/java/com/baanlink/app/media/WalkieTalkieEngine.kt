@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Base64
 import java.util.UUID
 import kotlin.math.PI
@@ -63,6 +65,7 @@ class WalkieTalkieEngine(
     private var audioFocusRequest: AudioFocusRequest? = null
     private var rxWakeLock: PowerManager.WakeLock? = null
     private val trackLock = Any()
+    private val burstPlaybackMutex = Mutex()
 
     @Volatile
     private var currentSessionId: String? = null
@@ -75,7 +78,10 @@ class WalkieTalkieEngine(
 
     @SuppressLint("MissingPermission")
     fun startTransmit(
-        onChunkReady: (sessionId: String, seq: Int, adpcmBase64: String, isEnd: Boolean) -> Unit
+        enableLocalChunks: Boolean = true,
+        enableInternetBurst: Boolean = false,
+        onChunkReady: (sessionId: String, seq: Int, adpcmBase64: String, isEnd: Boolean) -> Unit,
+        onBurstReady: (sessionId: String, adpcmBase64: String, durationMs: Long) -> Unit = { _, _, _ -> }
     ): Boolean {
         if (_isTransmitting.value) return true
 
@@ -120,11 +126,13 @@ class WalkieTalkieEngine(
         val sessionId = UUID.randomUUID().toString().take(12)
         currentSessionId = sessionId
         _isTransmitting.value = true
-        Log.i(TAG, "PTT TX started session=$sessionId")
+        Log.i(TAG, "PTT TX started session=$sessionId local=$enableLocalChunks internetBurst=$enableInternetBurst")
         playBeepToneAsync(freqHz = 1100.0, durationMs = 65)
 
         recordJob = scope.launch(Dispatchers.IO) {
             val pcmBuf = ShortArray(CHUNK_SAMPLES)
+            val burstPcm = if (enableInternetBurst) ShortArray(MAX_INTERNET_BURST_SAMPLES) else null
+            var burstSamples = 0
             var seq = 0
             try {
                 recorder.startRecording()
@@ -143,9 +151,20 @@ class WalkieTalkieEngine(
                         val rms = sqrt(sumSq / offset)
                         _txAudioLevel.value = ((rms / 6500.0).toFloat()).coerceIn(0.08f, 1f)
 
-                        val encoded = ImaAdpcmCodec.encode(pcmBuf, offset)
-                        val b64 = Base64.getEncoder().encodeToString(encoded)
-                        onChunkReady(sessionId, seq++, b64, false)
+                        if (enableLocalChunks) {
+                            val encoded = ImaAdpcmCodec.encode(pcmBuf, offset)
+                            val b64 = Base64.getEncoder().encodeToString(encoded)
+                            onChunkReady(sessionId, seq++, b64, false)
+                        }
+                        if (burstPcm != null && burstSamples < burstPcm.size) {
+                            val toCopy = minOf(offset, burstPcm.size - burstSamples)
+                            System.arraycopy(pcmBuf, 0, burstPcm, burstSamples, toCopy)
+                            burstSamples += toCopy
+                            if (!enableLocalChunks && burstSamples >= burstPcm.size) {
+                                _isTransmitting.value = false
+                                break
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -159,8 +178,20 @@ class WalkieTalkieEngine(
                 } catch (_: Exception) {
                 }
                 _txAudioLevel.value = 0f
-                Log.i(TAG, "PTT TX ended session=$sessionId chunks=$seq")
-                onChunkReady(sessionId, seq, "", true)
+                Log.i(TAG, "PTT TX ended session=$sessionId chunks=$seq burstSamples=$burstSamples")
+                if (enableLocalChunks) {
+                    onChunkReady(sessionId, seq, "", true)
+                }
+                if (burstPcm != null && burstSamples >= MIN_INTERNET_BURST_SAMPLES) {
+                    try {
+                        val encodedAll = ImaAdpcmCodec.encode(burstPcm, burstSamples)
+                        val b64All = Base64.getEncoder().encodeToString(encodedAll)
+                        val durationMs = (burstSamples * 1000L) / SAMPLE_RATE
+                        onBurstReady(sessionId, b64All, durationMs)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed encoding Internet PTT burst: ${e.message}")
+                    }
+                }
                 playBeepToneAsync(freqHz = 820.0, durationMs = 90, releaseAfterMs = 450L)
             }
         }
@@ -229,6 +260,55 @@ class WalkieTalkieEngine(
             }
         } catch (e: Exception) {
             Log.w(TAG, "PTT RX decode error: ${e.message}")
+        }
+    }
+
+    /**
+     * Auto-plays a complete encrypted Walkie-Talkie burst received over Nostr Relays (Internet)
+     * out loud through the loudspeaker — even while the app is in background / screen off.
+     */
+    fun playIncomingBurst(
+        sessionId: String,
+        senderId: String,
+        senderName: String,
+        isPrivate: Boolean,
+        adpcmBase64: String
+    ) {
+        if (_isMuted.value || _isTransmitting.value || adpcmBase64.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            burstPlaybackMutex.withLock {
+                if (_isMuted.value || _isTransmitting.value) return@withLock
+                val pcm = try {
+                    val adpcm = Base64.getDecoder().decode(adpcmBase64)
+                    ImaAdpcmCodec.decode(adpcm)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Internet PTT burst decode error: ${e.message}")
+                    return@withLock
+                }
+                if (pcm.isEmpty()) return@withLock
+
+                Log.i(TAG, "Internet PTT RX burst playing session=$sessionId from=$senderName samples=${pcm.size}")
+                acquireEventWakeLock()
+                requestAudioFocus()
+                speakerCleanupJob?.cancel()
+                _incomingSpeaker.value = IncomingSpeaker(senderId, senderName, isPrivate)
+
+                writeBeepSync(freqHz = 1240.0, durationMs = 55)
+                var pos = 0
+                while (pos < pcm.size && !_isMuted.value && !_isTransmitting.value) {
+                    val len = minOf(CHUNK_SAMPLES, pcm.size - pos)
+                    writePcmToSpeaker(pcm.copyOfRange(pos, pos + len))
+                    pos += len
+                }
+                if (!_isMuted.value && !_isTransmitting.value) {
+                    writeBeepSync(freqHz = 780.0, durationMs = 100)
+                    delay(650L)
+                }
+                _incomingSpeaker.value = null
+                if (!_isTransmitting.value) {
+                    endIncomingPlaybackSession()
+                }
+            }
         }
     }
 
@@ -395,5 +475,7 @@ class WalkieTalkieEngine(
         private const val TAG = "WalkieTalkie"
         const val SAMPLE_RATE = 8000
         const val CHUNK_SAMPLES = 2000
+        private const val MIN_INTERNET_BURST_SAMPLES = 2400 // 0.3s minimum
+        private const val MAX_INTERNET_BURST_SAMPLES = SAMPLE_RATE * 15 // 15s max (~60KB ADPCM)
     }
 }

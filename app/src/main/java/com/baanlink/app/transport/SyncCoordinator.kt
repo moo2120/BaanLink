@@ -106,6 +106,7 @@ class SyncCoordinator(
     )
 
     private val seenPttChunks = ConcurrentHashMap<String, Long>()
+    private val seenPttSessions = ConcurrentHashMap<String, Long>()
     private val incomingPttChannel = Channel<IncomingPttEvent>(
         capacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -497,24 +498,50 @@ class SyncCoordinator(
         }
     }
 
-    fun startLiveWalkieTalkie(targetId: String? = null): Boolean {
+    fun startLiveWalkieTalkie(
+        targetId: String? = null,
+        sendLocal: Boolean = true,
+        sendInternet: Boolean = false
+    ): Boolean {
         val cfg = prefs.currentConfig ?: return false
-        bleMesh.boostConnectionPriorityTemporarily()
-        return walkieTalkie.startTransmit { sessionId, seq, adpcmBase64, isEnd ->
-            val ptt = PttAudioPacket(
-                sessionId = sessionId,
-                seq = seq,
-                senderId = cfg.deviceId,
-                senderName = cfg.nickname,
-                targetId = targetId,
-                adpcmBase64 = adpcmBase64,
-                isEnd = isEnd
-            )
-            val env = FamilyCrypto.encryptPtt(ptt, cfg.familyKeyBase64)
-            val frame = MeshFrame.EncryptedPtt(env)
-            nearbyMesh.broadcastFrame(frame)
-            bleMesh.broadcastFrame(frame)
+        if (sendLocal) {
+            bleMesh.boostConnectionPriorityTemporarily()
         }
+        return walkieTalkie.startTransmit(
+            enableLocalChunks = sendLocal,
+            enableInternetBurst = sendInternet,
+            onChunkReady = { sessionId, seq, adpcmBase64, isEnd ->
+                val ptt = PttAudioPacket(
+                    sessionId = sessionId,
+                    seq = seq,
+                    senderId = cfg.deviceId,
+                    senderName = cfg.nickname,
+                    targetId = targetId,
+                    adpcmBase64 = adpcmBase64,
+                    isEnd = isEnd
+                )
+                val env = FamilyCrypto.encryptPtt(ptt, cfg.familyKeyBase64)
+                val frame = MeshFrame.EncryptedPtt(env)
+                nearbyMesh.broadcastFrame(frame)
+                bleMesh.broadcastFrame(frame)
+            },
+            onBurstReady = { sessionId, adpcmBase64, _ ->
+                if (!nostrClient.hasConnectedRelay) return@startTransmit
+                val ptt = PttAudioPacket(
+                    sessionId = sessionId,
+                    seq = 0,
+                    senderId = cfg.deviceId,
+                    senderName = cfg.nickname,
+                    targetId = targetId,
+                    adpcmBase64 = adpcmBase64,
+                    isEnd = true,
+                    timestampMs = System.currentTimeMillis()
+                )
+                val env = FamilyCrypto.encryptPtt(ptt, cfg.familyKeyBase64)
+                // NIP-78 replaceable d-tag per device so relays keep at most 1 latest burst slot
+                nostrClient.publishEncryptedEnvelope("ptt_burst_${cfg.deviceId}", env)
+            }
+        )
     }
 
     fun stopLiveWalkieTalkie() {
@@ -633,8 +660,12 @@ class SyncCoordinator(
         val chunkKey = "${ptt.sessionId}:${ptt.seq}:${ptt.isEnd}"
         val now = System.currentTimeMillis()
         if (seenPttChunks.putIfAbsent(chunkKey, now) != null) return
+        seenPttSessions.putIfAbsent(ptt.sessionId, now)
         if (seenPttChunks.size > 400) {
             seenPttChunks.entries.removeIf { now - it.value > 15_000L }
+        }
+        if (seenPttSessions.size > 120) {
+            seenPttSessions.entries.removeIf { now - it.value > 90_000L }
         }
 
         bleMesh.boostConnectionPriorityTemporarily()
@@ -659,6 +690,12 @@ class SyncCoordinator(
 
     private fun handleNostrEnvelope(envelope: String, @Suppress("UNUSED_PARAMETER") eventId: String) {
         val cfg = prefs.currentConfig ?: return
+        if (envelope.startsWith("BLP1:")) {
+            scope.launch {
+                handleIncomingNostrPttBurst(cfg, envelope)
+            }
+            return
+        }
         scope.launch {
             handleIncomingEncryptedPacket(
                 cfg = cfg,
@@ -666,6 +703,35 @@ class SyncCoordinator(
                 fromGncEndpoint = null,
                 fromBlePeer = null,
                 remainingTtl = FamilyPacket.DEFAULT_TTL
+            )
+        }
+    }
+
+    private fun handleIncomingNostrPttBurst(cfg: FamilyConfig, envelope: String) {
+        val ptt = FamilyCrypto.decryptPtt(envelope, cfg.familyKeyBase64) ?: return
+        if (ptt.senderId == cfg.deviceId) return
+        if (db.isMemberRevoked(cfg.groupId, ptt.senderId)) return
+
+        val now = System.currentTimeMillis()
+        // Reject stale bursts from relay history (> 45s old) so old voice never blasts unexpectedly
+        if (kotlin.math.abs(now - ptt.timestampMs) > INTERNET_PTT_MAX_AGE_MS) return
+        // Deduplicate against both duplicate relays and already-heard local BLE/GNC live streams
+        if (seenPttSessions.putIfAbsent(ptt.sessionId, now) != null) return
+        if (seenPttSessions.size > 120) {
+            seenPttSessions.entries.removeIf { now - it.value > 90_000L }
+        }
+
+        recordNostrPresence(ptt.senderId, ptt.timestampMs)
+        db.upsertMember(cfg.groupId, ptt.senderId, ptt.senderName)
+
+        val isForMe = ptt.targetId == null || ptt.targetId == cfg.deviceId
+        if (isForMe && ptt.adpcmBase64.isNotBlank()) {
+            walkieTalkie.playIncomingBurst(
+                sessionId = ptt.sessionId,
+                senderId = ptt.senderId,
+                senderName = ptt.senderName,
+                isPrivate = ptt.targetId != null,
+                adpcmBase64 = ptt.adpcmBase64
             )
         }
     }
@@ -942,5 +1008,6 @@ class SyncCoordinator(
 
     companion object {
         private const val NOSTR_ONLINE_WINDOW_MS = 8 * 60_000L
+        private const val INTERNET_PTT_MAX_AGE_MS = 45_000L
     }
 }

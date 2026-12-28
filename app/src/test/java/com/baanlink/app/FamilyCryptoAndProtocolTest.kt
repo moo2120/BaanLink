@@ -208,6 +208,17 @@ class FamilyCryptoAndProtocolTest {
     }
 
     @Test
+    fun backupRelayPoolIsDistinctAndValidWss() {
+        val primaries = com.baanlink.app.data.FamilyPrefs.DEFAULT_RELAYS
+        val backups = com.baanlink.app.data.FamilyPrefs.BACKUP_RELAYS
+        assertEquals(3, primaries.size)
+        assertTrue(backups.size >= 5)
+        val combined = (primaries + backups).distinct()
+        assertEquals(primaries.size + backups.size, combined.size)
+        assertTrue(combined.all { it.startsWith("wss://") })
+    }
+
+    @Test
     fun meshFramesIncludingPingTypedInventoryAndPtt() {
         val hello = MeshFrame.Hello("dev-123", "แม่")
         assertEquals(hello, MeshFrame.fromJson(hello.toJson()))

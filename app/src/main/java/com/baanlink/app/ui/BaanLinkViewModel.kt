@@ -487,9 +487,27 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     fun onWalkieTalkiePress() {
         voicePlayer.stop()
         val target = currentTargetMember()
-        if (coordinator.connectedNearbyCount > 0) {
+        val hasLocalForTarget = if (target != null) {
+            target.isNearbyOnline
+        } else {
+            coordinator.connectedNearbyCount > 0
+        }
+        val hasInternetRelay = coordinator.nostrClient.hasConnectedRelay
+        val hasRemoteOnlineMembers = familyMembers.value.any {
+            it.onlineStatus == com.baanlink.app.model.MemberOnlineStatus.INTERNET
+        }
+        val shouldSendInternetPtt = hasInternetRelay && (
+            if (target != null) !target.isNearbyOnline
+            else (hasRemoteOnlineMembers || !hasLocalForTarget)
+        )
+
+        if (hasLocalForTarget || shouldSendInternetPtt) {
             _isPttVoiceFallback.value = false
-            val started = coordinator.startLiveWalkieTalkie(targetId = target?.deviceId)
+            val started = coordinator.startLiveWalkieTalkie(
+                targetId = target?.deviceId,
+                sendLocal = hasLocalForTarget,
+                sendInternet = shouldSendInternetPtt
+            )
             if (started) {
                 _pttElapsedSeconds.value = 0
                 pttTimerJob?.cancel()

@@ -641,6 +641,7 @@ fun HomeScreen(
                     members = members,
                     selectedTargetId = selectedTargetId,
                     connectedNearbyCount = connectedPeers,
+                    connectedRelaysCount = connectedRelays,
                     isTransmitting = isTransmittingPtt,
                     isFallbackRecording = isPttVoiceFallback,
                     elapsedSeconds = if (isPttVoiceFallback) recordingSeconds else pttElapsedSeconds,
@@ -1358,6 +1359,7 @@ private fun WalkieTalkieTabContent(
     members: List<FamilyMember>,
     selectedTargetId: String?,
     connectedNearbyCount: Int,
+    connectedRelaysCount: Int,
     isTransmitting: Boolean,
     isFallbackRecording: Boolean,
     elapsedSeconds: Int,
@@ -1374,6 +1376,12 @@ private fun WalkieTalkieTabContent(
     val haptic = LocalHapticFeedback.current
     val activeTalking = isTransmitting || isFallbackRecording
     val selectedMember = members.firstOrNull { it.deviceId == selectedTargetId }
+    val remoteOnlineCount = members.count { it.onlineStatus == MemberOnlineStatus.INTERNET }
+    val hasLocalRoute = if (selectedMember != null) selectedMember.isNearbyOnline else connectedNearbyCount > 0
+    val hasInternetRoute = connectedRelaysCount > 0 && (
+        if (selectedMember != null) !selectedMember.isNearbyOnline
+        else (remoteOnlineCount > 0 || connectedNearbyCount == 0)
+    )
 
     val currentOnPressPtt by rememberUpdatedState(onPressPtt)
     val currentOnReleasePtt by rememberUpdatedState(onReleasePtt)
@@ -1423,17 +1431,43 @@ private fun WalkieTalkieTabContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        val (bannerBg, bannerTextColor, bannerText) = when {
+            hasLocalRoute && hasInternetRoute -> Triple(
+                colors.safeBg,
+                colors.safeGreen,
+                "พร้อมพูด ว.2 • ใกล้ตัว $connectedNearbyCount + ข้ามเน็ต $remoteOnlineCount เครื่อง (ออกลำโพงทันที)"
+            )
+            hasLocalRoute -> Triple(
+                colors.safeBg,
+                colors.safeGreen,
+                if (selectedMember != null)
+                    "พร้อมพูดสดใกล้ตัวถึง ${selectedMember.nickname} (ไร้เน็ตก็ดังทันที)"
+                else
+                    "พร้อมพูดสดใกล้ตัว • เจอคนในบ้าน $connectedNearbyCount เครื่อง"
+            )
+            hasInternetRoute -> Triple(
+                colors.nostrBg,
+                colors.nostrBlue,
+                if (selectedMember != null)
+                    "พร้อมพูด ว.2 ข้ามเน็ตถึง ${selectedMember.nickname} • ปล่อยปุ่มแล้วดังทันที"
+                else
+                    "พร้อมพูด ว.2 ข้ามเน็ต • ปล่อยปุ่มแล้วเสียงจะดังที่เครื่องออนไลน์ทันที"
+            )
+            else -> Triple(
+                colors.radioBg,
+                colors.radioOnBg,
+                "ยังไม่พบสัญญาณใกล้ตัวหรือเน็ต • กดพูดแล้วปล่อยจะฝากคลิปเสียงรอส่ง"
+            )
+        }
+
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = if (connectedNearbyCount > 0) colors.safeBg else colors.radioBg,
+            color = bannerBg,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = if (connectedNearbyCount > 0)
-                    "พร้อมพูดสด • เจอคนในบ้านใกล้ตัว $connectedNearbyCount เครื่อง"
-                else
-                    "ยังไม่เจอเครื่องใกล้ตัว • กดพูดแล้วปล่อยจะส่งเป็นคลิปเสียงแทน",
-                color = if (connectedNearbyCount > 0) colors.safeGreen else colors.radioOnBg,
+                text = bannerText,
+                color = bannerTextColor,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
@@ -1444,6 +1478,11 @@ private fun WalkieTalkieTabContent(
         Spacer(modifier = Modifier.height(22.dp))
 
         // Overflow-proof Tactile Push-to-Talk Circle
+        val pttIdleColor = when {
+            selectedMember != null -> colors.dmPurple
+            !hasLocalRoute && hasInternetRoute -> colors.nostrBlue
+            else -> colors.radioAmber
+        }
         Box(
             modifier = Modifier.size(246.dp),
             contentAlignment = Alignment.Center
@@ -1453,11 +1492,8 @@ private fun WalkieTalkieTabContent(
                     .size(220.dp)
                     .scale(haloScale)
                     .background(
-                        color = when {
-                            activeTalking -> colors.sosRed.copy(alpha = 0.22f)
-                            selectedMember != null -> colors.dmPurple.copy(alpha = 0.16f)
-                            else -> colors.radioAmber.copy(alpha = 0.18f)
-                        },
+                        color = if (activeTalking) colors.sosRed.copy(alpha = 0.22f)
+                        else pttIdleColor.copy(alpha = 0.18f),
                         shape = CircleShape
                     )
             )
@@ -1489,11 +1525,7 @@ private fun WalkieTalkieTabContent(
                         )
                     },
                 shape = CircleShape,
-                color = when {
-                    activeTalking -> colors.sosRed
-                    selectedMember != null -> colors.dmPurple
-                    else -> colors.radioAmber
-                },
+                color = if (activeTalking) colors.sosRed else pttIdleColor,
                 shadowElevation = if (activeTalking || colors.isDark) 2.dp else 8.dp
             ) {
                 Column(

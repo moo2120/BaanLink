@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.baanlink.app.crypto.NostrCrypto
 import com.baanlink.app.crypto.NostrEvent
+import com.baanlink.app.data.FamilyPrefs
 import com.baanlink.app.model.FamilyConfig
 import com.baanlink.app.model.RelayStatus
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +30,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Multi-relay NIP-01 Nostr client over OkHttp WebSockets.
- * Uses NIP-78 kind=30078 parameterized replaceable events keyed by ["d", messageId]
- * and grouped by ["t", familyTopicTag] so public relays store messages for offline family pickup.
- * Battery-optimized: 55s WebSocket keepalive + ConnectivityManager network awareness so Airplane Mode
- * incurs zero periodic reconnect wakeups and reconnects in <1s the moment internet returns.
+ * Multi-relay NIP-01 Nostr client over OkHttp WebSockets with Battery-Lean Standby Failover:
+ * - Maintains at most [MAX_ACTIVE_RELAYS] (3) live WebSocket connections simultaneously.
+ * - Keeps verified [FamilyPrefs.BACKUP_RELAYS] in zero-battery STANDBY (0 sockets, 0 pings).
+ * - Automatically promotes the next deterministic standby relay ONLY when an active relay fails
+ *   repeatedly while internet is online (so all family phones converge on the exact same backup relay).
+ * - Zero reconnect wakeups in Airplane Mode / offline via ConnectivityManager.NetworkCallback.
  */
 class NostrRelayClient(
     private val context: Context,
@@ -51,12 +53,19 @@ class NostrRelayClient(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
+    private val poolLock = Any()
     private val sockets = ConcurrentHashMap<String, WebSocket>()
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
     private val eventIdToMessageId = ConcurrentHashMap<String, String>()
     private val statusMap = ConcurrentHashMap<String, RelayStatus>()
+    private val activeUrls = ConcurrentHashMap.newKeySet<String>()
+    private val failureCounts = ConcurrentHashMap<String, Int>()
+    private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
     private val hasNetwork = AtomicBoolean(true)
     private var networkCallbackRegistered = false
+
+    @Volatile
+    private var relayPool: List<String> = emptyList()
 
     private val _relayStatuses = MutableStateFlow<List<RelayStatus>>(emptyList())
     val relayStatuses: StateFlow<List<RelayStatus>> = _relayStatuses.asStateFlow()
@@ -130,16 +139,35 @@ class NostrRelayClient(
         running = true
         hasNetwork.set(checkNetworkAvailable())
         registerNetworkCallback()
+
+        val orderedPool = (config.relays + FamilyPrefs.BACKUP_RELAYS).distinct()
+        relayPool = orderedPool
         statusMap.clear()
+        activeUrls.clear()
+        failureCounts.clear()
+        cooldownUntilMs.clear()
+
         val online = hasNetwork.get()
-        for (url in config.relays) {
-            statusMap[url] = RelayStatus(
-                url = url,
-                connected = false,
-                lastError = if (online) null else "ออฟไลน์ (รอเน็ต)"
-            )
-            if (online) {
-                connectRelay(url, config, attempt = 0)
+        val initialActiveCount = minOf(MAX_ACTIVE_RELAYS, orderedPool.size)
+        orderedPool.forEachIndexed { idx, url ->
+            if (idx < initialActiveCount) {
+                activeUrls.add(url)
+                statusMap[url] = RelayStatus(
+                    url = url,
+                    connected = false,
+                    lastError = if (online) null else "ออฟไลน์ (รอเน็ต)",
+                    isStandby = false
+                )
+                if (online) {
+                    connectRelay(url, config, attempt = 0)
+                }
+            } else {
+                statusMap[url] = RelayStatus(
+                    url = url,
+                    connected = false,
+                    lastError = "สำรอง (ประหยัดแบต)",
+                    isStandby = true
+                )
             }
         }
         emitStatuses()
@@ -157,12 +185,15 @@ class NostrRelayClient(
             }
         }
         sockets.clear()
+        activeUrls.clear()
+        failureCounts.clear()
+        cooldownUntilMs.clear()
         statusMap.clear()
         emitStatuses()
     }
 
     /**
-     * Immediately retries any currently disconnected relays when internet is available.
+     * Immediately retries disconnected active relays (or promotes standby relays) when internet is available.
      */
     fun ensureConnected() {
         val cfg = activeConfig ?: return
@@ -170,17 +201,24 @@ class NostrRelayClient(
         val online = checkNetworkAvailable()
         hasNetwork.set(online)
         if (!online) return
-        for (url in cfg.relays) {
-            val st = statusMap[url]
-            if (st == null || (!st.connected && sockets[url] == null)) {
-                reconnectJobs[url]?.cancel()
-                connectRelay(url, cfg, attempt = 0)
+
+        synchronized(poolLock) {
+            // Re-fill up to MAX_ACTIVE_RELAYS if slots are open
+            if (activeUrls.size < MAX_ACTIVE_RELAYS) {
+                promoteNextStandbyLocked(cfg)
+            }
+            for (url in activeUrls.toList()) {
+                val st = statusMap[url]
+                if (st == null || (!st.connected && sockets[url] == null)) {
+                    reconnectJobs[url]?.cancel()
+                    connectRelay(url, cfg, attempt = 0)
+                }
             }
         }
     }
 
     /**
-     * Publishes an AES-256-GCM encrypted FamilyPacket envelope to all connected Nostr relays.
+     * Publishes an AES-256-GCM encrypted FamilyPacket or PTT burst envelope to all connected Nostr relays.
      * Returns true if queued to at least one connected relay.
      */
     fun publishEncryptedEnvelope(messageId: String, encryptedEnvelope: String): Boolean {
@@ -219,22 +257,24 @@ class NostrRelayClient(
     }
 
     private fun connectRelay(url: String, config: FamilyConfig, attempt: Int) {
-        if (!running) return
+        if (!running || !activeUrls.contains(url)) return
         val request = try {
             Request.Builder().url(url).build()
         } catch (e: Exception) {
-            updateStatus(url, false, "URL ไม่ถูกต้อง")
+            updateStatus(url, connected = false, error = "URL ไม่ถูกต้อง", isStandby = false)
             return
         }
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!running) {
+                if (!running || !activeUrls.contains(url)) {
                     webSocket.close(1000, "Stopped")
                     return
                 }
                 sockets[url] = webSocket
-                updateStatus(url, true, null)
+                failureCounts[url] = 0
+                cooldownUntilMs.remove(url)
+                updateStatus(url, connected = true, error = null, isStandby = false)
                 subscribeToFamilyTopic(webSocket, config)
                 onAnyRelayConnected()
             }
@@ -244,20 +284,87 @@ class NostrRelayClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                sockets.remove(url)
-                updateStatus(url, false, t.message?.take(60) ?: "ออฟไลน์")
-                scheduleReconnect(url, config, attempt + 1)
+                sockets.remove(url, webSocket)
+                handleActiveRelayDisconnect(url, config, attempt, t.message?.take(50) ?: "ออฟไลน์")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                sockets.remove(url)
-                updateStatus(url, false, if (running) "ตัดการเชื่อมต่อ" else null)
-                if (running) scheduleReconnect(url, config, attempt + 1)
+                sockets.remove(url, webSocket)
+                if (running) {
+                    handleActiveRelayDisconnect(url, config, attempt, "ตัดการเชื่อมต่อ")
+                }
             }
         }
 
         val ws = okHttp.newWebSocket(request, listener)
         sockets[url] = ws
+    }
+
+    private fun handleActiveRelayDisconnect(
+        url: String,
+        config: FamilyConfig,
+        attempt: Int,
+        reason: String
+    ) {
+        if (!running || !activeUrls.contains(url)) return
+        if (!checkNetworkAvailable()) {
+            hasNetwork.set(false)
+            updateStatus(url, connected = false, error = "ออฟไลน์ (รอเน็ต)", isStandby = false)
+            return
+        }
+
+        val failures = (failureCounts[url] ?: 0) + 1
+        failureCounts[url] = failures
+
+        // After 2 consecutive failures while internet IS online, demote this relay to cooldown
+        // and promote the next healthy standby backup relay (keeping <= 3 active WebSockets!)
+        if (failures >= FAILURES_BEFORE_FAILOVER) {
+            val promoted = synchronized(poolLock) {
+                val candidate = findNextHealthyStandbyLocked()
+                if (candidate != null) {
+                    activeUrls.remove(url)
+                    reconnectJobs.remove(url)?.cancel()
+                    cooldownUntilMs[url] = System.currentTimeMillis() + RELAY_COOLDOWN_MS
+                    updateStatus(url, connected = false, error = "พักชั่วคราว (สลับไปสำรองแล้ว)", isStandby = true)
+
+                    activeUrls.add(candidate)
+                    failureCounts[candidate] = 0
+                    updateStatus(candidate, connected = false, error = "กำลังเชื่อมต่อ (สำรอง)...", isStandby = false)
+                    Log.i(TAG, "Relay failover: demoted $url -> promoted backup $candidate")
+                    connectRelay(candidate, config, attempt = 0)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (promoted) return
+        }
+
+        updateStatus(url, connected = false, error = reason, isStandby = false)
+        scheduleReconnect(url, config, attempt + 1)
+    }
+
+    private fun promoteNextStandbyLocked(config: FamilyConfig) {
+        while (activeUrls.size < MAX_ACTIVE_RELAYS) {
+            val next = findNextHealthyStandbyLocked() ?: break
+            activeUrls.add(next)
+            failureCounts[next] = 0
+            updateStatus(next, connected = false, error = null, isStandby = false)
+            connectRelay(next, config, attempt = 0)
+        }
+    }
+
+    private fun findNextHealthyStandbyLocked(): String? {
+        val now = System.currentTimeMillis()
+        // First pass: prefer standby relays NOT in cooldown
+        val fresh = relayPool.firstOrNull { url ->
+            !activeUrls.contains(url) && (cooldownUntilMs[url] ?: 0L) <= now
+        }
+        if (fresh != null) return fresh
+        // Second pass: if all backups are in cooldown, pick the one whose cooldown expires earliest
+        return relayPool
+            .filter { !activeUrls.contains(it) }
+            .minByOrNull { cooldownUntilMs[it] ?: 0L }
     }
 
     private fun subscribeToFamilyTopic(webSocket: WebSocket, config: FamilyConfig) {
@@ -307,35 +414,43 @@ class NostrRelayClient(
     }
 
     private fun scheduleReconnect(url: String, config: FamilyConfig, nextAttempt: Int) {
-        if (!running) return
+        if (!running || !activeUrls.contains(url)) return
         if (!checkNetworkAvailable()) {
             hasNetwork.set(false)
-            updateStatus(url, false, "ออฟไลน์ (รอเน็ต)")
+            updateStatus(url, connected = false, error = "ออฟไลน์ (รอเน็ต)", isStandby = false)
             return
         }
         reconnectJobs[url]?.cancel()
         val backoffMs = (5_000L * (1 shl nextAttempt.coerceAtMost(3))).coerceAtMost(45_000L)
         reconnectJobs[url] = scope.launch(Dispatchers.IO) {
             delay(backoffMs)
-            if (running && hasNetwork.get() && activeConfig?.groupId == config.groupId) {
+            if (running && hasNetwork.get() && activeUrls.contains(url) && activeConfig?.groupId == config.groupId) {
                 connectRelay(url, config, nextAttempt)
             }
         }
     }
 
-    private fun updateStatus(url: String, connected: Boolean, error: String?) {
-        statusMap[url] = RelayStatus(url = url, connected = connected, lastError = error)
+    private fun updateStatus(url: String, connected: Boolean, error: String?, isStandby: Boolean) {
+        statusMap[url] = RelayStatus(
+            url = url,
+            connected = connected,
+            lastError = error,
+            isStandby = isStandby
+        )
         emitStatuses()
     }
 
     private fun emitStatuses() {
-        val ordered = activeConfig?.relays?.mapNotNull { statusMap[it] } ?: emptyList()
+        val ordered = relayPool.mapNotNull { statusMap[it] }
         _relayStatuses.value = ordered
     }
 
     companion object {
         private const val TAG = "NostrRelayClient"
         const val NOSTR_EVENT_KIND = 30078 // NIP-78 application-specific stored replaceable event
+        const val MAX_ACTIVE_RELAYS = 3
+        private const val FAILURES_BEFORE_FAILOVER = 2
+        private const val RELAY_COOLDOWN_MS = 10L * 60_000L // 10 min before retrying a failed relay
         private const val SUBSCRIPTION_LOOKBACK_SEC = 72L * 3600L // 72 hours
     }
 }
