@@ -1,0 +1,567 @@
+package com.baanlink.app.transport
+
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.location.LocationManager
+import android.net.wifi.WifiManager
+import android.os.PowerManager
+import com.baanlink.app.crypto.FamilyCrypto
+import com.baanlink.app.data.FamilyPrefs
+import com.baanlink.app.data.MessageDatabase
+import com.baanlink.app.media.IncomingSpeaker
+import com.baanlink.app.media.WalkieTalkieEngine
+import com.baanlink.app.model.FamilyConfig
+import com.baanlink.app.model.FamilyMember
+import com.baanlink.app.model.FamilyPacket
+import com.baanlink.app.model.MeshFrame
+import com.baanlink.app.model.PacketType
+import com.baanlink.app.model.PeerInfo
+import com.baanlink.app.model.PttAudioPacket
+import com.baanlink.app.model.RadioHealth
+import com.baanlink.app.model.RelayStatus
+import com.baanlink.app.model.StoredMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Ultra-Low-Power Triple-Transport Coordinator:
+ * - Foreground: BLE BALANCED + GNC (when Wi-Fi ON) + Nostr + Full Media Sync
+ * - Background: BLE Hardware-Filtered LOW_POWER (GNC pauses after 60s), receives Walkie-Talkie + SOS
+ *   immediately, and DEFERS heavy IMAGE transfers until the user opens the app!
+ */
+class SyncCoordinator(
+    private val context: Context,
+    val prefs: FamilyPrefs,
+    val db: MessageDatabase
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _incomingSosAlerts = MutableSharedFlow<FamilyPacket>(extraBufferCapacity = 8)
+    val incomingSosAlerts: SharedFlow<FamilyPacket> = _incomingSosAlerts.asSharedFlow()
+
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _isBackgroundPowerMode = MutableStateFlow(false)
+    val isBackgroundPowerMode: StateFlow<Boolean> = _isBackgroundPowerMode.asStateFlow()
+
+    private var backgroundPauseJob: Job? = null
+
+    val walkieTalkie = WalkieTalkieEngine(context, scope)
+
+    val nearbyMesh: NearbyMeshManager = NearbyMeshManager(
+        context = context,
+        scope = scope,
+        onPeerConnected = { ep -> handleLocalPeerConnected(ep, isBle = false) },
+        onFrameReceived = { ep, frame -> handleLocalFrame(ep, frame, isBle = false) }
+    )
+
+    val bleMesh: BleDirectMeshManager = BleDirectMeshManager(
+        context = context,
+        scope = scope,
+        onPeerConnected = { ep -> handleLocalPeerConnected(ep, isBle = true) },
+        onFrameReceived = { ep, frame -> handleLocalFrame(ep, frame, isBle = true) }
+    )
+
+    val nostrClient: NostrRelayClient = NostrRelayClient(
+        scope = scope,
+        onEncryptedEnvelopeReceived = ::handleNostrEnvelope,
+        onEventPublishedAck = ::handleNostrPublishedAck,
+        onAnyRelayConnected = ::onNostrConnected
+    )
+
+    private val seenPttChunks = ConcurrentHashMap<String, Long>()
+
+    val messages: StateFlow<List<StoredMessage>> = db.messagesFlow
+    val relayStatuses: StateFlow<List<RelayStatus>> = nostrClient.relayStatuses
+
+    val peers: StateFlow<List<PeerInfo>> = combine(nearbyMesh.peers, bleMesh.peers) { gnc, ble ->
+        val merged = mutableListOf<PeerInfo>()
+        val seenDeviceIds = mutableSetOf<String>()
+        for (p in gnc) {
+            if (p.deviceId != null) seenDeviceIds.add(p.deviceId)
+            merged.add(p)
+        }
+        for (p in ble) {
+            if (p.deviceId != null && seenDeviceIds.contains(p.deviceId) && p.connected) {
+                continue
+            }
+            merged.add(p)
+        }
+        merged.sortedWith(compareByDescending<PeerInfo> { it.connected }.thenBy { it.displayName })
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val familyMembers: StateFlow<List<FamilyMember>> = combine(db.membersFlow, peers) { stored, livePeers ->
+        val myId = prefs.currentConfig?.deviceId
+        val liveByDeviceId = livePeers.filter { it.connected && it.deviceId != null }
+            .associateBy { it.deviceId!! }
+
+        stored.filter { it.deviceId != myId }.map { m ->
+            val live = liveByDeviceId[m.deviceId]
+            m.copy(
+                isNearbyOnline = live != null,
+                transportLabel = live?.transport
+            )
+        }.sortedWith(compareByDescending<FamilyMember> { it.isNearbyOnline }.thenBy { it.nickname })
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val radioHealth: StateFlow<RadioHealth> = combine(
+        nearbyMesh.status,
+        bleMesh.status,
+        _isBackgroundPowerMode
+    ) { gncSt, bleSt, bgMode ->
+        buildRadioHealth(gncSt, bleSt, bgMode)
+    }.stateIn(scope, SharingStarted.Eagerly, buildRadioHealth("รอเริ่ม", "รอเริ่ม", false))
+
+    val isTransmittingPtt: StateFlow<Boolean> = walkieTalkie.isTransmitting
+    val pttAudioLevel: StateFlow<Float> = walkieTalkie.txAudioLevel
+    val incomingSpeaker: StateFlow<IncomingSpeaker?> = walkieTalkie.incomingSpeaker
+    val isPttMuted: StateFlow<Boolean> = walkieTalkie.isMuted
+
+    val connectedNearbyCount: Int
+        get() = peers.value.count { it.connected }
+
+    @Volatile
+    private var startedGroupId: String? = null
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+        val cfg = prefs.currentConfig ?: return
+        if (inForeground) {
+            backgroundPauseJob?.cancel()
+            backgroundPauseJob = null
+            _isBackgroundPowerMode.value = false
+            bleMesh.setBackgroundMode(false)
+            bleMesh.ensureHealthy()
+            nearbyMesh.resumeForForeground()
+
+            // Immediately sync any deferred images & missed messages now that the user opened the app!
+            scope.launch {
+                val inv = MeshFrame.Inventory(db.getRecentInventoryItems(cfg.groupId))
+                bleMesh.broadcastFrame(inv)
+                nearbyMesh.broadcastFrame(inv)
+                if (nostrClient.hasConnectedRelay) {
+                    val pending = db.getPendingNostrMessages(cfg.groupId, includeHeavyMedia = true)
+                    for (msg in pending) {
+                        if (!nostrClient.hasConnectedRelay) break
+                        nostrClient.publishEncryptedEnvelope(msg.packet.messageId, msg.encryptedEnvelope)
+                    }
+                }
+            }
+        } else {
+            // Switch BLE to hardware-filtered LOW_POWER immediately
+            bleMesh.setBackgroundMode(true)
+            _isBackgroundPowerMode.value = true
+            // Grace period 60s before pausing GNC so ongoing foreground image transfer can finish
+            backgroundPauseJob?.cancel()
+            backgroundPauseJob = scope.launch {
+                delay(60_000L)
+                if (!_isAppInForeground.value) {
+                    nearbyMesh.pauseForBackground()
+                }
+            }
+        }
+    }
+
+    fun ensureMeshHealthy() {
+        if (prefs.currentConfig == null) return
+        if (startedGroupId == null) {
+            startIfConfigured(forceRestart = true)
+        } else {
+            bleMesh.ensureHealthy()
+            if (_isAppInForeground.value) {
+                nearbyMesh.resumeForForeground()
+            }
+        }
+    }
+
+    fun startIfConfigured(forceRestart: Boolean = false) {
+        val cfg = prefs.currentConfig ?: return
+        if (!forceRestart && startedGroupId == cfg.groupId) {
+            bleMesh.ensureHealthy()
+            return
+        }
+        startedGroupId = cfg.groupId
+        db.refresh(cfg.groupId)
+        bleMesh.start(cfg)
+        nearbyMesh.start(cfg)
+        nostrClient.start(cfg)
+        if (!_isAppInForeground.value) {
+            bleMesh.setBackgroundMode(true)
+        }
+    }
+
+    fun stop() {
+        startedGroupId = null
+        backgroundPauseJob?.cancel()
+        walkieTalkie.stopTransmit()
+        bleMesh.stop()
+        nearbyMesh.stop()
+        nostrClient.stop()
+    }
+
+    fun restartMeshOnly() {
+        val cfg = prefs.currentConfig ?: return
+        bleMesh.start(cfg)
+        nearbyMesh.start(cfg)
+    }
+
+    fun restartNostrOnly() {
+        val cfg = prefs.currentConfig ?: return
+        nostrClient.start(cfg)
+    }
+
+    fun sendPacket(
+        type: PacketType,
+        text: String? = null,
+        targetId: String? = null,
+        targetName: String? = null,
+        lat: Double? = null,
+        lng: Double? = null,
+        batteryPct: Int? = null,
+        mediaBase64: String? = null,
+        mediaMime: String? = null,
+        durationSec: Int? = null
+    ) {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            val packet = FamilyPacket(
+                messageId = UUID.randomUUID().toString(),
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                targetId = targetId,
+                targetName = targetName,
+                type = type,
+                text = text,
+                lat = lat,
+                lng = lng,
+                batteryPct = batteryPct,
+                mediaBase64 = mediaBase64,
+                mediaMime = mediaMime,
+                durationSec = durationSec,
+                timestampMs = System.currentTimeMillis(),
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+
+            if (type != PacketType.PRESENCE) {
+                db.upsertMessage(
+                    packet = packet,
+                    encryptedEnvelope = envelope,
+                    isMine = true,
+                    syncedGnc = false,
+                    syncedBle = false,
+                    syncedNostr = false
+                )
+            }
+
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+
+            if (type != PacketType.PRESENCE) {
+                if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+                if (bleSent > 0) db.markSyncedViaBle(packet.messageId, cfg.groupId)
+            }
+        }
+    }
+
+    fun startLiveWalkieTalkie(targetId: String? = null): Boolean {
+        val cfg = prefs.currentConfig ?: return false
+        bleMesh.boostConnectionPriorityTemporarily()
+        return walkieTalkie.startTransmit { sessionId, seq, adpcmBase64, isEnd ->
+            val ptt = PttAudioPacket(
+                sessionId = sessionId,
+                seq = seq,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                targetId = targetId,
+                adpcmBase64 = adpcmBase64,
+                isEnd = isEnd
+            )
+            val env = FamilyCrypto.encryptPtt(ptt, cfg.familyKeyBase64)
+            val frame = MeshFrame.EncryptedPtt(env)
+            nearbyMesh.broadcastFrame(frame)
+            bleMesh.broadcastFrame(frame)
+        }
+    }
+
+    fun stopLiveWalkieTalkie() {
+        walkieTalkie.stopTransmit()
+    }
+
+    fun setPttMuted(muted: Boolean) {
+        walkieTalkie.setMuted(muted)
+    }
+
+    private fun handleLocalPeerConnected(endpointId: String, isBle: Boolean) {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname)
+            val inv = MeshFrame.Inventory(db.getRecentInventoryItems(cfg.groupId))
+            if (isBle) {
+                bleMesh.sendFrame(endpointId, hello)
+                bleMesh.sendFrame(endpointId, inv)
+            } else {
+                nearbyMesh.sendFrame(endpointId, hello)
+                nearbyMesh.sendFrame(endpointId, inv)
+            }
+        }
+    }
+
+    private fun handleLocalFrame(fromEndpointId: String, frame: MeshFrame, isBle: Boolean) {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            when (frame) {
+                is MeshFrame.Hello -> {
+                    if (frame.deviceId != cfg.deviceId) {
+                        db.upsertMember(cfg.groupId, frame.deviceId, frame.nickname)
+                        if (isBle) {
+                            bleMesh.updatePeerIdentity(fromEndpointId, frame.deviceId, frame.nickname)
+                        } else {
+                            nearbyMesh.updatePeerIdentity(fromEndpointId, frame.deviceId, frame.nickname)
+                        }
+                    }
+                }
+                is MeshFrame.Ping -> Unit
+                is MeshFrame.Inventory -> {
+                    val inForeground = _isAppInForeground.value
+                    // Background battery saving policy:
+                    // When backgrounded, request ONLY SOS (Walkie-Talkie arrives directly via PTT frames)
+                    // and DEFER heavy images (and regular chat) until the user opens the app!
+                    val missing = frame.items
+                        .filter { !db.hasMessage(it.messageId) }
+                        .filter { item ->
+                            if (inForeground) true
+                            else item.type == PacketType.SOS
+                        }
+                        .map { it.messageId }
+                    if (missing.isNotEmpty()) {
+                        val req = MeshFrame.Request(missing)
+                        if (isBle) bleMesh.sendFrame(fromEndpointId, req)
+                        else nearbyMesh.sendFrame(fromEndpointId, req)
+                    }
+                }
+                is MeshFrame.Request -> {
+                    val inForeground = _isAppInForeground.value
+                    val toSend = db.getMessagesByIdsPrioritized(cfg.groupId, frame.messageIds)
+                        .filter { msg ->
+                            // Never push heavy images while this phone is backgrounded to protect battery!
+                            inForeground || !msg.packet.type.isHeavyMedia
+                        }
+                    for (msg in toSend) {
+                        val pktFrame = MeshFrame.EncryptedPacket(
+                            messageId = msg.packet.messageId,
+                            envelope = msg.encryptedEnvelope,
+                            ttl = msg.packet.ttl
+                        )
+                        if (isBle) {
+                            bleMesh.sendFrame(fromEndpointId, pktFrame)
+                            if (!msg.syncedViaBle) db.markSyncedViaBle(msg.packet.messageId, cfg.groupId)
+                        } else {
+                            nearbyMesh.sendFrame(fromEndpointId, pktFrame)
+                            if (!msg.syncedViaGnc) db.markSyncedViaGnc(msg.packet.messageId, cfg.groupId)
+                        }
+                    }
+                }
+                is MeshFrame.EncryptedPacket -> {
+                    handleIncomingEncryptedPacket(
+                        cfg = cfg,
+                        envelope = frame.envelope,
+                        fromGncEndpoint = if (!isBle) fromEndpointId else null,
+                        fromBlePeer = if (isBle) fromEndpointId else null,
+                        remainingTtl = frame.ttl
+                    )
+                }
+                is MeshFrame.EncryptedPtt -> {
+                    handleIncomingPtt(cfg, frame.envelope, fromEndpointId, isBle)
+                }
+            }
+        }
+    }
+
+    private fun handleIncomingPtt(
+        cfg: FamilyConfig,
+        envelope: String,
+        fromEndpointId: String,
+        isBle: Boolean
+    ) {
+        val ptt = FamilyCrypto.decryptPtt(envelope, cfg.familyKeyBase64) ?: return
+        if (ptt.senderId == cfg.deviceId) return
+
+        val chunkKey = "${ptt.sessionId}:${ptt.seq}:${ptt.isEnd}"
+        val now = System.currentTimeMillis()
+        if (seenPttChunks.putIfAbsent(chunkKey, now) != null) return
+        if (seenPttChunks.size > 400) {
+            seenPttChunks.entries.removeIf { now - it.value > 15_000L }
+        }
+
+        bleMesh.boostConnectionPriorityTemporarily()
+        db.upsertMember(cfg.groupId, ptt.senderId, ptt.senderName)
+
+        val isForMe = ptt.targetId == null || ptt.targetId == cfg.deviceId
+        if (isForMe) {
+            walkieTalkie.onIncomingAudioChunk(
+                sessionId = ptt.sessionId,
+                senderId = ptt.senderId,
+                senderName = ptt.senderName,
+                isPrivate = ptt.targetId != null,
+                adpcmBase64 = ptt.adpcmBase64,
+                isEnd = ptt.isEnd
+            )
+        }
+
+        val relayFrame = MeshFrame.EncryptedPtt(envelope)
+        nearbyMesh.broadcastFrame(relayFrame, excludeEndpointId = if (!isBle) fromEndpointId else null)
+        bleMesh.broadcastFrame(relayFrame, excludePeerId = if (isBle) fromEndpointId else null)
+    }
+
+    private fun handleNostrEnvelope(envelope: String, @Suppress("UNUSED_PARAMETER") eventId: String) {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            handleIncomingEncryptedPacket(
+                cfg = cfg,
+                envelope = envelope,
+                fromGncEndpoint = null,
+                fromBlePeer = null,
+                remainingTtl = FamilyPacket.DEFAULT_TTL
+            )
+        }
+    }
+
+    private fun handleIncomingEncryptedPacket(
+        cfg: FamilyConfig,
+        envelope: String,
+        fromGncEndpoint: String?,
+        fromBlePeer: String?,
+        remainingTtl: Int
+    ) {
+        val packet = FamilyCrypto.decryptPacket(envelope, cfg.familyKeyBase64) ?: return
+        if (packet.groupId != cfg.groupId) return
+
+        val fromGnc = fromGncEndpoint != null
+        val fromBle = fromBlePeer != null
+        val fromNostr = !fromGnc && !fromBle
+        val isMine = packet.senderId == cfg.deviceId
+
+        val isNew = db.upsertMessage(
+            packet = packet,
+            encryptedEnvelope = envelope,
+            isMine = isMine,
+            syncedGnc = fromGnc,
+            syncedBle = fromBle,
+            syncedNostr = fromNostr
+        )
+
+        if (!isNew) return
+
+        val isForMe = packet.targetId == null || packet.targetId == cfg.deviceId
+        if (packet.type == PacketType.SOS && !isMine && isForMe) {
+            _incomingSosAlerts.tryEmit(packet)
+        }
+
+        // In background, skip relaying heavy images over BLE/GNC/Nostr until app is opened
+        val allowHeavyRelay = _isAppInForeground.value || !packet.type.isHeavyMedia
+        if (!allowHeavyRelay) return
+
+        val nextTtl = if (fromGnc || fromBle) remainingTtl - 1 else packet.ttl
+        if (nextTtl > 0) {
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, nextTtl)
+            val fwdGnc = nearbyMesh.broadcastFrame(frame, excludeEndpointId = fromGncEndpoint)
+            val fwdBle = bleMesh.broadcastFrame(frame, excludePeerId = fromBlePeer)
+            if (fwdGnc > 0 && !fromGnc) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+            if (fwdBle > 0 && !fromBle) db.markSyncedViaBle(packet.messageId, cfg.groupId)
+        }
+
+        if ((fromGnc || fromBle) && nostrClient.hasConnectedRelay) {
+            nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+        }
+    }
+
+    private fun handleNostrPublishedAck(messageId: String) {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            db.markSyncedViaNostr(messageId, cfg.groupId)
+        }
+    }
+
+    private fun onNostrConnected() {
+        val cfg = prefs.currentConfig ?: return
+        scope.launch {
+            val presencePacket = FamilyPacket(
+                messageId = "presence_${cfg.deviceId}_${System.currentTimeMillis() / 3_600_000L}",
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                type = PacketType.PRESENCE,
+                timestampMs = System.currentTimeMillis()
+            )
+            val presenceEnv = FamilyCrypto.encryptPacket(presencePacket, cfg.familyKeyBase64)
+            nostrClient.publishEncryptedEnvelope(presencePacket.messageId, presenceEnv)
+
+            val pending = db.getPendingNostrMessages(
+                groupId = cfg.groupId,
+                includeHeavyMedia = _isAppInForeground.value
+            )
+            for (msg in pending) {
+                if (!nostrClient.hasConnectedRelay) break
+                nostrClient.publishEncryptedEnvelope(msg.packet.messageId, msg.encryptedEnvelope)
+            }
+        }
+    }
+
+    private fun buildRadioHealth(gncSt: String, bleSt: String, bgMode: Boolean): RadioHealth {
+        val btOn = try {
+            (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter?.isEnabled == true
+        } catch (_: Exception) {
+            false
+        }
+        val wifiOn = try {
+            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.isWifiEnabled == true
+        } catch (_: Exception) {
+            false
+        }
+        val locOn = try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true ||
+                lm?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true
+        } catch (_: Exception) {
+            false
+        }
+        val batteryUnrestricted = try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } catch (_: Exception) {
+            false
+        }
+        return RadioHealth(
+            bluetoothOn = btOn,
+            wifiOn = wifiOn,
+            locationOn = locOn,
+            batteryUnrestricted = batteryUnrestricted,
+            isBackgroundPowerMode = bgMode,
+            gncStatus = gncSt,
+            bleStatus = bleSt
+        )
+    }
+}

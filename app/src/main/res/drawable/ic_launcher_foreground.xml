@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Signal waves -->
+    <path
+        android:pathData="M34,42 C44,32 64,32 74,42"
+        android:strokeColor="#99F6E4"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M42,50 C48,44 60,44 66,50"
+        android:strokeColor="#CCFBF1"
+        android:strokeWidth="4"
+        android:strokeLineCap="round" />
+    <!-- House silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,48 L34,64 L39,64 L39,78 L49,78 L49,68 L59,68 L59,78 L69,78 L69,64 L74,64 Z" />
+</vector>

@@ -1,0 +1,187 @@
+package com.baanlink.app
+
+import com.baanlink.app.crypto.FamilyCrypto
+import com.baanlink.app.media.ImaAdpcmCodec
+import com.baanlink.app.model.FamilyPacket
+import com.baanlink.app.model.InventoryItem
+import com.baanlink.app.model.MeshFrame
+import com.baanlink.app.model.PacketType
+import com.baanlink.app.model.PttAudioPacket
+import com.baanlink.app.service.AppUpdateManager
+import com.baanlink.app.transport.BleChunker
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+class FamilyCryptoAndProtocolTest {
+
+    @Test
+    fun encryptAndDecryptDirectAndGroupPackets() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val groupId = FamilyCrypto.deriveGroupId(key)
+        val dmPacket = FamilyPacket(
+            messageId = "msg-dm-001",
+            groupId = groupId,
+            senderId = "dev-dad",
+            senderName = "พ่อ",
+            targetId = "dev-mom",
+            targetName = "แม่",
+            type = PacketType.TEXT,
+            text = "ข้อความส่วนตัวถึงแม่",
+            timestampMs = 1735200000000L,
+            ttl = 7
+        )
+
+        val env1 = FamilyCrypto.encryptPacket(dmPacket, key)
+        val env2 = FamilyCrypto.encryptPacket(dmPacket, key)
+
+        assertTrue(env1.startsWith("BL1:"))
+        assertNotEquals(env1, env2)
+
+        val decrypted = FamilyCrypto.decryptPacket(env1, key)
+        assertNotNull(decrypted)
+        assertEquals(dmPacket, decrypted)
+        assertTrue(decrypted!!.isDirectMessage)
+        assertEquals("dev-mom", decrypted.targetId)
+
+        val wrongKey = FamilyCrypto.generateFamilyKeyBase64()
+        assertNull(FamilyCrypto.decryptPacket(env1, wrongKey))
+    }
+
+    @Test
+    fun encryptAndDecryptPttWalkieTalkiePacket() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val ptt = PttAudioPacket(
+            sessionId = "sess-01",
+            seq = 3,
+            senderId = "dev-dad",
+            senderName = "พ่อ",
+            targetId = "dev-mom",
+            adpcmBase64 = "AQIDBA==",
+            isEnd = false
+        )
+        val env = FamilyCrypto.encryptPtt(ptt, key)
+        assertTrue(env.startsWith("BLP1:"))
+        val dec = FamilyCrypto.decryptPtt(env, key)
+        assertEquals(ptt, dec)
+        assertNull(FamilyCrypto.decryptPtt(env, FamilyCrypto.generateFamilyKeyBase64()))
+    }
+
+    @Test
+    fun inviteUriEncodeAndDecodeThaiFamilyName() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val uri = FamilyCrypto.buildInviteUri("บ้านสุขสันต์", key)
+        val parsed = FamilyCrypto.parseInviteUri(uri)
+
+        assertNotNull(parsed)
+        assertEquals("บ้านสุขสันต์", parsed!!.familyName)
+        assertEquals(key, parsed.familyKeyBase64)
+        assertEquals(FamilyCrypto.deriveGroupId(key), parsed.groupId)
+        assertNull(FamilyCrypto.parseInviteUri("https://example.com"))
+    }
+
+    @Test
+    fun meshFramesIncludingPingTypedInventoryAndPtt() {
+        val hello = MeshFrame.Hello("dev-123", "แม่")
+        assertEquals(hello, MeshFrame.fromJson(hello.toJson()))
+
+        val ping = MeshFrame.Ping(1735200000000L)
+        assertEquals(ping, MeshFrame.fromJson(ping.toJson()))
+
+        val inv = MeshFrame.Inventory(
+            listOf(
+                InventoryItem("id-sos", PacketType.SOS),
+                InventoryItem("id-img", PacketType.IMAGE)
+            )
+        )
+        assertEquals(inv, MeshFrame.fromJson(inv.toJson()))
+        assertTrue(PacketType.IMAGE.isHeavyMedia)
+        assertFalse(PacketType.SOS.isHeavyMedia)
+
+        val req = MeshFrame.Request(listOf("id-sos"))
+        assertEquals(req, MeshFrame.fromJson(req.toJson()))
+
+        val pkt = MeshFrame.EncryptedPacket("id-sos", "BL1:abc", 5)
+        assertEquals(pkt, MeshFrame.fromJson(pkt.toJson()))
+
+        val ptt = MeshFrame.EncryptedPtt("BLP1:xyz")
+        assertEquals(ptt, MeshFrame.fromJson(ptt.toJson()))
+    }
+
+    @Test
+    fun bleChunkerHandlesDefaultMtuAndLargePayload() {
+        val payload = ByteArray(4096) { (it * 31).toByte() }
+        val chunksSmall = BleChunker.split(payload, maxCharacteristicBytes = 20)
+        assertTrue(chunksSmall.size > 300)
+
+        val reassembler = BleChunker.Reassembler()
+        var result: ByteArray? = null
+        for (chunk in chunksSmall.reversed()) {
+            val done = reassembler.feed("peerA", chunk)
+            if (done != null) result = done
+        }
+        assertNotNull(result)
+        assertArrayEquals(payload, result)
+    }
+
+    @Test
+    fun imaAdpcmCodecCompressesFourToOneWithCleanReconstruction() {
+        val samples = 2000
+        val pcm = ShortArray(samples) { i ->
+            (sin(2.0 * PI * 440.0 * i / 8000.0) * 14000.0).toInt().toShort()
+        }
+        val encoded = ImaAdpcmCodec.encode(pcm)
+        assertTrue("Encoded size should be <= 1010 bytes, was ${encoded.size}", encoded.size <= 1010)
+
+        val decoded = ImaAdpcmCodec.decode(encoded)
+        assertTrue(decoded.size >= samples)
+
+        var totalErr = 0L
+        for (i in 0 until samples) {
+            totalErr += abs(pcm[i].toInt() - decoded[i].toInt())
+        }
+        val meanErr = totalErr.toDouble() / samples
+        assertFalse("ADPCM distortion too high: $meanErr", meanErr > 1200.0)
+    }
+
+    @Test
+    fun githubAutoUpdaterSemVerAndReleaseParsing() {
+        assertTrue(AppUpdateManager.isNewerVersion("1.0.1", "1.0.0"))
+        assertTrue(AppUpdateManager.isNewerVersion("v1.1.0", "1.0.9"))
+        assertTrue(AppUpdateManager.isNewerVersion("emergency-comm-v2.0.0", "1.9.9"))
+        assertFalse(AppUpdateManager.isNewerVersion("1.0.0", "1.0.0"))
+        assertFalse(AppUpdateManager.isNewerVersion("0.9.9", "1.0.0"))
+
+        val mockReleasesJson = """
+            [
+              {
+                "tag_name": "emergency-comm-v1.0.1",
+                "draft": false,
+                "prerelease": false,
+                "body": "แก้ไขบั๊กและประหยัดแบตมากขึ้น",
+                "assets": [
+                  {
+                    "name": "BaanLink-v1.0.1.apk",
+                    "size": 19500000,
+                    "browser_download_url": "https://github.com/moo2120/BaanLink/releases/download/v1.0.1/BaanLink-v1.0.1.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = AppUpdateManager.parseLatestApkRelease(mockReleasesJson)
+        assertNotNull(parsed)
+        assertEquals("1.0.1", parsed!!.versionName)
+        assertEquals("emergency-comm-v1.0.1", parsed.tagName)
+        assertTrue(parsed.apkDownloadUrl.endsWith("BaanLink-v1.0.1.apk"))
+    }
+}

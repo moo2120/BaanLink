@@ -1,0 +1,216 @@
+package com.baanlink.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import com.baanlink.app.service.UpdateCheckState
+import com.baanlink.app.ui.BaanLinkViewModel
+import com.baanlink.app.ui.HomeScreen
+import com.baanlink.app.ui.OnboardingScreen
+import com.baanlink.app.ui.theme.BaanLinkTheme
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: BaanLinkViewModel by viewModels()
+
+    override fun onResume() {
+        super.onResume()
+        // Auto-heal BLE/GNC scanning whenever user returns from Settings or lockscreen
+        if (viewModel.config.value != null && !hasMissingRuntimePermissions()) {
+            viewModel.ensureMeshHealthy()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            BaanLinkTheme {
+                val config by viewModel.config.collectAsState()
+                val messages by viewModel.visibleMessages.collectAsState()
+                val latestSafety by viewModel.latestSafetyUpdates.collectAsState()
+                val members by viewModel.familyMembers.collectAsState()
+                val selectedTargetId by viewModel.selectedTargetId.collectAsState()
+                val unreadCounts by viewModel.unreadCounts.collectAsState()
+                val peers by viewModel.peers.collectAsState()
+                val relays by viewModel.relayStatuses.collectAsState()
+                val radioHealth by viewModel.radioHealth.collectAsState()
+                val updateState by viewModel.updateState.collectAsState()
+                val isRecording by viewModel.isRecordingVoice.collectAsState()
+                val recordingSec by viewModel.recordingSeconds.collectAsState()
+                val playingId by viewModel.playingMessageId.collectAsState()
+                val isTransmittingPtt by viewModel.isTransmittingPtt.collectAsState()
+                val isPttFallback by viewModel.isPttVoiceFallback.collectAsState()
+                val pttElapsedSec by viewModel.pttElapsedSeconds.collectAsState()
+                val pttAudioLevel by viewModel.pttAudioLevel.collectAsState()
+                val incomingSpeaker by viewModel.incomingSpeaker.collectAsState()
+                val isPttMuted by viewModel.isPttMuted.collectAsState()
+                val statusBanner by viewModel.statusBanner.collectAsState()
+                val apkServerUrl by viewModel.apkServerUrl.collectAsState()
+
+                var missingPerms by remember { mutableStateOf(hasMissingRuntimePermissions()) }
+
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions()
+                ) {
+                    missingPerms = hasMissingRuntimePermissions()
+                    if (config != null) {
+                        // Force restart BLE/GNC immediately once runtime permissions are granted!
+                        viewModel.startNetworking(forceRestart = true)
+                    }
+                }
+
+                LaunchedEffect(config?.groupId) {
+                    if (config != null) {
+                        missingPerms = hasMissingRuntimePermissions()
+                        if (missingPerms) {
+                            permissionLauncher.launch(requiredRuntimePermissions().toTypedArray())
+                        } else {
+                            viewModel.startNetworking(forceRestart = false)
+                        }
+                    }
+                }
+
+                val activeConfig = config
+                if (activeConfig == null) {
+                    OnboardingScreen(
+                        onCreateFamily = { familyName, nickname ->
+                            viewModel.createFamily(familyName, nickname)
+                        },
+                        onJoinFamily = { uri, nickname ->
+                            viewModel.joinFamilyByUri(uri, nickname)
+                        }
+                    )
+                } else {
+                    HomeScreen(
+                        config = activeConfig,
+                        messages = messages,
+                        latestSafetyUpdates = latestSafety,
+                        members = members,
+                        selectedTargetId = selectedTargetId,
+                        unreadCounts = unreadCounts,
+                        peers = peers,
+                        relays = relays,
+                        radioHealth = radioHealth,
+                        updateState = updateState,
+                        isRecordingVoice = isRecording,
+                        recordingSeconds = recordingSec,
+                        playingMessageId = playingId,
+                        isTransmittingPtt = isTransmittingPtt,
+                        isPttVoiceFallback = isPttFallback,
+                        pttElapsedSeconds = pttElapsedSec,
+                        pttAudioLevel = pttAudioLevel,
+                        incomingSpeaker = incomingSpeaker,
+                        isPttMuted = isPttMuted,
+                        statusBanner = statusBanner,
+                        apkServerUrl = apkServerUrl,
+                        missingPermissions = missingPerms,
+                        onRequestPermissions = {
+                            permissionLauncher.launch(requiredRuntimePermissions().toTypedArray())
+                        },
+                        onRequestBatteryExemption = ::requestIgnoreBatteryOptimizations,
+                        onSelectChannel = viewModel::selectChannel,
+                        onSendText = viewModel::sendText,
+                        onSendSafe = { viewModel.sendSafeCheckIn() },
+                        onSendSos = viewModel::sendSosAlert,
+                        onSendImage = viewModel::sendCompressedImage,
+                        onStartVoiceRecord = viewModel::startVoiceRecording,
+                        onStopVoiceRecord = viewModel::stopAndSendVoiceRecording,
+                        onCancelVoiceRecord = viewModel::cancelVoiceRecording,
+                        onTogglePlayVoice = viewModel::togglePlayVoice,
+                        onPressWalkieTalkie = viewModel::onWalkieTalkiePress,
+                        onReleaseWalkieTalkie = viewModel::onWalkieTalkieRelease,
+                        onTogglePttMute = viewModel::setPttMuted,
+                        onSetBatterySaver = viewModel::setBatterySaver,
+                        onUpdateRelays = viewModel::updateRelays,
+                        onReconnectAll = viewModel::reconnectAll,
+                        onToggleApkHttpServer = viewModel::toggleApkHttpServer,
+                        onCheckUpdates = viewModel::checkUpdatesManually,
+                        onDownloadUpdate = { info ->
+                            viewModel.downloadAndInstallUpdate(info) { apkFile ->
+                                triggerApkInstall(apkFile)
+                            }
+                        },
+                        onInstallDownloadedApk = {
+                            val ready = viewModel.updateState.value as? UpdateCheckState.ReadyToInstall
+                            if (ready != null) triggerApkInstall(ready.apkFile)
+                        },
+                        onDismissUpdate = viewModel::dismissUpdateBanner,
+                        onLeaveFamily = viewModel::leaveFamily,
+                        onClearBanner = viewModel::clearBanner
+                    )
+                }
+            }
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun triggerApkInstall(apkFile: File) {
+        val um = viewModel.updateManager
+        if (!um.canInstallApks()) {
+            try {
+                startActivity(um.buildInstallPermissionIntent())
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            startActivity(um.buildInstallApkIntent(apkFile))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun requiredRuntimePermissions(): List<String> {
+        val list = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list += Manifest.permission.BLUETOOTH_SCAN
+            list += Manifest.permission.BLUETOOTH_ADVERTISE
+            list += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list += Manifest.permission.NEARBY_WIFI_DEVICES
+            list += Manifest.permission.POST_NOTIFICATIONS
+        }
+        return list
+    }
+
+    private fun hasMissingRuntimePermissions(): Boolean {
+        return requiredRuntimePermissions().any { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+}
