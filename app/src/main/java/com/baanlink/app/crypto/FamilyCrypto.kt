@@ -15,7 +15,8 @@ import javax.crypto.spec.SecretKeySpec
 data class FamilyInvite(
     val familyName: String,
     val familyKeyBase64: String,
-    val groupId: String
+    val groupId: String,
+    val adminDeviceId: String = ""
 )
 
 object FamilyCrypto {
@@ -106,9 +107,19 @@ object FamilyCrypto {
         }
     }
 
-    fun buildInviteUri(familyName: String, familyKeyBase64: String): String {
+    fun buildInviteUri(
+        familyName: String,
+        familyKeyBase64: String,
+        adminDeviceId: String = ""
+    ): String {
         val encodedName = URLEncoder.encode(familyName.trim(), StandardCharsets.UTF_8.name())
-        return "${INVITE_SCHEME}name=$encodedName&key=$familyKeyBase64"
+        val base = "${INVITE_SCHEME}name=$encodedName&key=$familyKeyBase64"
+        return if (adminDeviceId.isNotBlank()) {
+            val encodedAdmin = URLEncoder.encode(adminDeviceId.trim(), StandardCharsets.UTF_8.name())
+            "$base&admin=$encodedAdmin"
+        } else {
+            base
+        }
     }
 
     fun parseInviteUri(raw: String): FamilyInvite? {
@@ -127,10 +138,14 @@ object FamilyCrypto {
             val name = params["name"]?.let {
                 URLDecoder.decode(it, StandardCharsets.UTF_8.name())
             }?.takeIf { it.isNotBlank() } ?: "วงครอบครัว"
+            val admin = params["admin"]?.let {
+                URLDecoder.decode(it, StandardCharsets.UTF_8.name())
+            }?.trim().orEmpty()
             FamilyInvite(
                 familyName = name,
                 familyKeyBase64 = key,
-                groupId = deriveGroupId(key)
+                groupId = deriveGroupId(key),
+                adminDeviceId = admin
             )
         } catch (_: Exception) {
             null

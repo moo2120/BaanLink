@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.baanlink.app.model.FamilyMember
 import com.baanlink.app.model.FamilyPacket
+import com.baanlink.app.model.InventoryItem
 import com.baanlink.app.model.PacketType
 import com.baanlink.app.model.StoredMessage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,10 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Offline-first SQLite message & family member store.
- * - Deduplicates messages by message_id across BLE, GNC, and Nostr
- * - Persists known family members for Direct Message & Walkie-Talkie targeting
- * - Orders sync batches by emergency priority (SOS -> SAFE -> TEXT -> VOICE -> IMAGE)
+ * Offline-first SQLite message, family member & revoked-member store (DB v3).
  */
 class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -58,6 +56,17 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_REVOKED (
+                device_id TEXT NOT NULL,
+                group_id TEXT NOT NULL,
+                revoked_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (device_id, group_id)
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -78,6 +87,18 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 """.trimIndent()
             )
         }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_REVOKED (
+                    device_id TEXT NOT NULL,
+                    group_id TEXT NOT NULL,
+                    revoked_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (device_id, group_id)
+                )
+                """.trimIndent()
+            )
+        }
     }
 
     fun refresh(groupId: String) {
@@ -87,9 +108,41 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
+    fun isMemberRevoked(groupId: String, deviceId: String): Boolean {
+        if (deviceId.isBlank()) return false
+        synchronized(lock) {
+            readableDatabase.query(
+                TABLE_REVOKED,
+                arrayOf("device_id"),
+                "group_id = ? AND device_id = ?",
+                arrayOf(groupId, deviceId),
+                null, null, null
+            ).use { return it.moveToFirst() }
+        }
+    }
+
+    /**
+     * Revokes a member: deletes them from active member directory and blocks new messages,
+     * while preserving old chat history for family safety reference.
+     */
+    fun revokeMember(groupId: String, deviceId: String) {
+        if (deviceId.isBlank()) return
+        synchronized(lock) {
+            val cv = ContentValues().apply {
+                put("device_id", deviceId)
+                put("group_id", groupId)
+                put("revoked_at_ms", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(TABLE_REVOKED, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.delete(TABLE_MEMBERS, "group_id = ? AND device_id = ?", arrayOf(groupId, deviceId))
+            _membersFlow.value = queryMembersForGroup(groupId)
+        }
+    }
+
     fun upsertMember(groupId: String, deviceId: String, nickname: String) {
         if (deviceId.isBlank()) return
         synchronized(lock) {
+            if (isMemberRevoked(groupId, deviceId)) return
             val cv = ContentValues().apply {
                 put("device_id", deviceId)
                 put("group_id", groupId)
@@ -101,10 +154,6 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
-    /**
-     * Inserts message if not yet present; returns true if newly inserted (not a duplicate).
-     * If already present, merges transport sync flags.
-     */
     fun upsertMessage(
         packet: FamilyPacket,
         encryptedEnvelope: String,
@@ -114,8 +163,11 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         syncedNostr: Boolean
     ): Boolean {
         synchronized(lock) {
-            // Also learn the sender in the family directory automatically
-            if (!isMine && packet.senderId.isNotBlank()) {
+            if (!isMine && isMemberRevoked(packet.groupId, packet.senderId)) {
+                return false
+            }
+
+            if (!isMine && packet.senderId.isNotBlank() && packet.type != PacketType.MEMBER_REMOVED) {
                 val mcv = ContentValues().apply {
                     put("device_id", packet.senderId)
                     put("group_id", packet.groupId)
@@ -126,7 +178,6 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 _membersFlow.value = queryMembersForGroup(packet.groupId)
             }
 
-            // Presence packets update the member directory without cluttering the chat feed
             if (packet.type == PacketType.PRESENCE) {
                 return false
             }
@@ -216,10 +267,10 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
-    fun getRecentInventoryItems(groupId: String, limit: Int = 200): List<com.baanlink.app.model.InventoryItem> {
+    fun getRecentInventoryItems(groupId: String, limit: Int = 200): List<InventoryItem> {
         synchronized(lock) {
             val cutoff = System.currentTimeMillis() - SYNC_WINDOW_MS
-            val items = mutableListOf<com.baanlink.app.model.InventoryItem>()
+            val items = mutableListOf<InventoryItem>()
             readableDatabase.query(
                 TABLE_MESSAGES,
                 arrayOf("message_id", "priority"),
@@ -233,7 +284,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                     val id = c.getString(0)
                     val prio = c.getInt(1)
                     val type = PacketType.entries.firstOrNull { it.priority == prio } ?: PacketType.TEXT
-                    items.add(com.baanlink.app.model.InventoryItem(id, type))
+                    items.add(InventoryItem(id, type))
                 }
             }
             return items
@@ -296,6 +347,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         synchronized(lock) {
             writableDatabase.delete(TABLE_MESSAGES, "group_id = ?", arrayOf(groupId))
             writableDatabase.delete(TABLE_MEMBERS, "group_id = ?", arrayOf(groupId))
+            writableDatabase.delete(TABLE_REVOKED, "group_id = ?", arrayOf(groupId))
             _messagesFlow.value = emptyList()
             _membersFlow.value = emptyList()
         }
@@ -312,7 +364,10 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             "timestamp_ms ASC"
         ).use { c ->
             while (c.moveToNext()) {
-                parseRow(c)?.let { list.add(it) }
+                val msg = parseRow(c) ?: continue
+                if (msg.packet.type != PacketType.MEMBER_REMOVED) {
+                    list.add(msg)
+                }
             }
         }
         return list
@@ -376,9 +431,10 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "baanlink_messages.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_MEMBERS = "members"
+        private const val TABLE_REVOKED = "revoked_members"
         private const val SYNC_WINDOW_MS = 72L * 60 * 60 * 1000
     }
 }

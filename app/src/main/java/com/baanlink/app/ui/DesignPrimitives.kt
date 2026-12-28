@@ -29,28 +29,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.baanlink.app.ui.theme.BaanColors
+import com.baanlink.app.ui.theme.BaanTheme
 import com.baanlink.app.ui.theme.EmilMotion
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/**
- * Tactile pressable surface following Emil Kowalski's UI rules:
- * - Scales smoothly to 0.97 on active press (120ms, strong ease-out)
- * - Soft shadow + translucent hairline border
- * - Crisp haptic feedback so elderly users feel every tap
- */
 @Composable
 fun TactileCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = BaanColors.Surface,
-    borderColor: Color = BaanColors.Hairline,
+    containerColor: Color = BaanTheme.colors.surface,
+    borderColor: Color = BaanTheme.colors.hairline,
     borderWidth: Dp = 1.dp,
-    shape: Shape = RoundedCornerShape(18.dp),
-    shadowElevation: Dp = 2.dp,
+    shape: Shape = RoundedCornerShape(16.dp),
+    shadowElevation: Dp = 1.dp,
     content: @Composable () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -75,22 +69,20 @@ fun TactileCard(
             },
         shape = shape,
         color = containerColor,
-        shadowElevation = shadowElevation,
+        shadowElevation = if (BaanTheme.colors.isDark) 0.dp else shadowElevation,
         border = BorderStroke(borderWidth, borderColor)
     ) {
         content()
     }
 }
 
-/**
- * Non-squishing fixed circular avatar with warm deterministic color per family member.
- */
 @Composable
 fun MemberAvatar(
     name: String,
-    size: Dp = 36.dp,
+    size: Dp = 32.dp,
     isOnline: Boolean? = null
 ) {
+    val colors = BaanTheme.colors
     val palette = listOf(
         Color(0xFF0F766E),
         Color(0xFF1D4ED8),
@@ -101,6 +93,7 @@ fun MemberAvatar(
     )
     val bg = palette[(name.hashCode() and 0x7FFFFFFF) % palette.size]
     val initial = name.trim().firstOrNull()?.uppercase() ?: "ส"
+    val dotSize = (size.value * 0.34f).coerceIn(8f, 11f).dp
 
     Box(modifier = Modifier.size(size)) {
         Box(
@@ -120,12 +113,12 @@ fun MemberAvatar(
         if (isOnline != null) {
             Box(
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(dotSize)
                     .align(Alignment.BottomEnd)
-                    .background(Color.White, CircleShape)
-                    .paddingDot(1.5.dp)
+                    .background(colors.surface, CircleShape)
+                    .padding(1.5.dp)
                     .background(
-                        if (isOnline) BaanColors.SafeGreen else Color(0xFF9CA3AF),
+                        if (isOnline) colors.safeGreen else Color(0xFF9CA3AF),
                         CircleShape
                     )
             )
@@ -133,14 +126,6 @@ fun MemberAvatar(
     }
 }
 
-private fun Modifier.paddingDot(dp: Dp): Modifier = this.padding(dp)
-
-/**
- * Human-readable Thai timestamps following ui-cheatsheet.md:
- * - Today -> "14:30"
- * - Yesterday -> "เมื่อวาน 14:30"
- * - Older -> "28 ธ.ค. 14:30"
- */
 fun formatSmartThaiTime(timestampMs: Long): String {
     val now = Calendar.getInstance()
     val target = Calendar.getInstance().apply { timeInMillis = timestampMs }

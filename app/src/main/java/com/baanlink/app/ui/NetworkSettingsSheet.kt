@@ -11,10 +11,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,10 +28,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -37,8 +46,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -62,30 +73,40 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.baanlink.app.BuildConfig
 import com.baanlink.app.crypto.FamilyCrypto
 import com.baanlink.app.data.FamilyPrefs
 import com.baanlink.app.media.QrCodeHelper
+import com.baanlink.app.model.AppFontScalePreset
 import com.baanlink.app.model.AppUpdateInfo
 import com.baanlink.app.model.FamilyConfig
+import com.baanlink.app.model.FamilyMember
 import com.baanlink.app.model.PeerInfo
 import com.baanlink.app.model.RadioHealth
 import com.baanlink.app.model.RelayStatus
 import com.baanlink.app.service.ApkShareHelper
 import com.baanlink.app.service.AppUpdateManager
 import com.baanlink.app.service.UpdateCheckState
-import com.baanlink.app.ui.theme.BaanColors
+import com.baanlink.app.ui.theme.BaanTheme
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NetworkSettingsSheet(
     config: FamilyConfig,
+    darkMode: Boolean,
+    members: List<FamilyMember>,
     peers: List<PeerInfo>,
     relays: List<RelayStatus>,
     radioHealth: RadioHealth,
     updateState: UpdateCheckState,
     apkServerUrl: String?,
+    onToggleDarkMode: () -> Unit,
+    onSetFontPreset: (AppFontScalePreset) -> Unit,
+    onRemoveMember: (FamilyMember) -> Unit,
+    onClaimAdmin: () -> Unit,
+    onRotateFamilyKey: () -> Unit,
     onSelectDirectChat: (String) -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onSetBatterySaver: (Boolean) -> Unit,
@@ -98,10 +119,11 @@ fun NetworkSettingsSheet(
     onLeaveFamily: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = BaanTheme.colors
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val inviteUri = remember(config) {
-        FamilyCrypto.buildInviteUri(config.familyName, config.familyKeyBase64)
+        FamilyCrypto.buildInviteUri(config.familyName, config.familyKeyBase64, config.adminDeviceId)
     }
     val qrBitmap = remember(inviteUri) { QrCodeHelper.generateQrBitmap(inviteUri, 520) }
     val apkQrBitmap = remember(apkServerUrl) {
@@ -111,34 +133,45 @@ fun NetworkSettingsSheet(
     var editingRelays by remember { mutableStateOf(false) }
     var relaysDraft by remember(config.relays) { mutableStateOf(config.relays.joinToString("\n")) }
     var confirmLeave by remember { mutableStateOf(false) }
+    var confirmRotateKey by remember { mutableStateOf(false) }
+    var memberPendingRemove by remember { mutableStateOf<FamilyMember?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BaanColors.Canvas
+        containerColor = colors.canvas
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
                 .padding(bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
+            // Overflow-proof Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(config.familyName, style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "เครื่องนี้: ${config.nickname} • เวอร์ชัน v${BuildConfig.VERSION_NAME}",
+                        text = config.familyName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${config.nickname} (${if (config.isAdmin) "เครื่องหลัก" else "สมาชิก"}) • v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BaanColors.TextSecondary
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(onClick = onReconnectAll, shape = RoundedCornerShape(12.dp)) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -146,27 +179,180 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 1. Family QR Code
+            // 1. Display: Dark/Light Mode + In-App Font Scale Preset
+            SettingsCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = if (darkMode) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = null,
+                            tint = colors.radioAmber
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text("โหมดมืด (Dark Mode)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                            Text("สบายตาตอนกลางคืนและประหยัดแบตจอ AMOLED", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                    }
+                    Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.FormatSize, contentDescription = null, tint = colors.tealPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ขนาดตัวอักษรในแอป", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppFontScalePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = config.fontScalePreset == preset,
+                            onClick = { onSetFontPreset(preset) },
+                            label = { Text(preset.label, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
+                }
+            }
+
+            // 2. Family Members & Host Admin Member Removal
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = colors.dmPurple)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (config.isAdmin) "จัดการสมาชิกในวง (เครื่องหลัก)" else "สมาชิกในวงครอบครัว",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                if (config.adminDeviceId.isBlank()) {
+                    Text(
+                        text = "วงนี้สร้างก่อนมีระบบเครื่องหลัก — หากเครื่องนี้คือเครื่องหัวหน้าครอบครัว สามารถกดรับสิทธิ์เพื่อจัดการสมาชิกได้",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(onClick = onClaimAdmin, shape = RoundedCornerShape(12.dp)) {
+                        Text("ตั้งเครื่องนี้เป็นเครื่องหลัก")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                if (members.isEmpty()) {
+                    Text(
+                        text = "ยังไม่มีรายชื่อสมาชิกอื่น (แชร์ QR ด้านล่างให้คนในบ้านสแกนเข้าร่วม)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    members.forEach { member ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectDirectChat(member.deviceId)
+                                    onDismiss()
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                MemberAvatar(member.nickname, size = 30.dp, isOnline = member.isNearbyOnline)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = member.nickname,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (member.isNearbyOnline) "อยู่ใกล้ตัว (${member.transportLabel ?: "BLE"})" else "ออนไลน์ / รอซิงก์",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (member.isNearbyOnline) colors.safeGreen else colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        onSelectDirectChat(member.deviceId)
+                                        onDismiss()
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "แชทส่วนตัว", tint = colors.dmPurple, modifier = Modifier.size(19.dp))
+                                }
+                                if (config.isAdmin) {
+                                    IconButton(
+                                        onClick = { memberPendingRemove = member },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "เอาสมาชิกออก", tint = colors.sosRed, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (config.isAdmin) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+                    OutlinedButton(
+                        onClick = { confirmRotateKey = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.radioAmber)
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = null, tint = colors.radioAmber, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("รีเซ็ตคีย์วงใหม่ (กรณีมือถือหาย)", color = colors.radioAmber, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // 3. Family QR Code
             SettingsCard {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("QR เชิญคนในครอบครัว (สูงสุด 10 เครื่อง)", style = MaterialTheme.typography.titleSmall)
+                    Text("QR เชิญคนในครอบครัว (สูงสุด 10 เครื่อง)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, textAlign = TextAlign.Center)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         "ให้เครื่องอื่นเปิด BaanLink แล้วสแกน QR นี้เพื่อเข้าวงเดียวกัน",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BaanColors.TextSecondary,
+                        color = colors.textSecondary,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     if (qrBitmap != null) {
                         Image(
                             bitmap = qrBitmap.asImageBitmap(),
                             contentDescription = "Family QR Code",
                             modifier = Modifier
-                                .size(210.dp)
+                                .size(196.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color.White)
                                 .padding(8.dp)
@@ -188,71 +374,58 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 2. GitHub Auto-Update Card
+            // 4. GitHub Auto-Update Card
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = BaanColors.NostrBlue)
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = colors.nostrBlue)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("อัปเดตเวอร์ชัน (GitHub Releases)", style = MaterialTheme.typography.titleSmall)
+                    Text("อัปเดตเวอร์ชัน (GitHub Releases)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "เวอร์ชันปัจจุบัน: v${BuildConfig.VERSION_NAME} • แหล่งอัปเดต: ${AppUpdateManager.GITHUB_REPO}",
+                    text = "ปัจจุบัน: v${BuildConfig.VERSION_NAME} • ${AppUpdateManager.GITHUB_REPO}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = BaanColors.TextSecondary
+                    color = colors.textSecondary
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 when (updateState) {
-                    is UpdateCheckState.Checking -> {
-                        Text("กำลังตรวจสอบเวอร์ชันใหม่จาก GitHub...", color = BaanColors.NostrBlue, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    is UpdateCheckState.UpToDate -> {
-                        Text("คุณใช้เวอร์ชันล่าสุดแล้ว (v${BuildConfig.VERSION_NAME})", color = BaanColors.SafeGreen, fontWeight = FontWeight.Bold)
-                    }
+                    is UpdateCheckState.Checking -> Text("กำลังตรวจสอบเวอร์ชันใหม่...", color = colors.nostrBlue)
+                    is UpdateCheckState.UpToDate -> Text("คุณใช้เวอร์ชันล่าสุดแล้ว (v${BuildConfig.VERSION_NAME})", color = colors.safeGreen, fontWeight = FontWeight.Bold)
                     is UpdateCheckState.Available -> {
-                        Text(
-                            "พบเวอร์ชันใหม่ v${updateState.info.versionName}!",
-                            color = BaanColors.NostrBlue,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("พบเวอร์ชันใหม่ v${updateState.info.versionName}!", color = colors.nostrBlue, fontWeight = FontWeight.Bold)
                         if (updateState.info.releaseNotes.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(updateState.info.releaseNotes.take(200), style = MaterialTheme.typography.bodySmall, color = BaanColors.TextSecondary)
+                            Text(updateState.info.releaseNotes.take(200), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = { onDownloadUpdate(updateState.info) },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BaanColors.NostrBlue)
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.nostrBlue)
                         ) {
-                            Text("ดาวน์โหลด v${updateState.info.versionName}")
+                            Text("ดาวน์โหลด v${updateState.info.versionName}", color = Color.White)
                         }
                     }
                     is UpdateCheckState.Downloading -> {
                         Text(
                             "กำลังดาวน์โหลด v${updateState.info.versionName}... ${updateState.progressPct}%",
                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                            color = BaanColors.NostrBlue
+                            color = colors.nostrBlue
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { updateState.progressPct / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        LinearProgressIndicator(progress = { updateState.progressPct / 100f }, modifier = Modifier.fillMaxWidth())
                     }
                     is UpdateCheckState.ReadyToInstall -> {
                         Button(
                             onClick = onInstallDownloadedApk,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BaanColors.SafeGreen)
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen)
                         ) {
-                            Text("ติดตั้ง v${updateState.info.versionName} ทันที")
+                            Text("ติดตั้ง v${updateState.info.versionName} ทันที", color = Color.White)
                         }
                     }
-                    is UpdateCheckState.Error -> {
-                        Text(updateState.message, color = BaanColors.SosRed, style = MaterialTheme.typography.bodySmall)
-                    }
+                    is UpdateCheckState.Error -> Text(updateState.message, color = colors.sosRed, style = MaterialTheme.typography.bodySmall)
                     UpdateCheckState.Idle -> Unit
                 }
 
@@ -264,130 +437,84 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 3. Radio Diagnostics & Power Management
+            // 5. Radio Diagnostics & Power
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = BaanColors.TealPrimary)
+                    Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = colors.tealPrimary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("เครื่องใกล้ตัว & การประหยัดพลังงาน", style = MaterialTheme.typography.titleSmall)
+                    Text("สัญญาณใกล้ตัว & การประหยัดพลังงาน", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(BaanColors.SurfaceMuted, RoundedCornerShape(12.dp))
+                        .background(colors.surfaceMuted, RoundedCornerShape(12.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "BT: ${if (radioHealth.bluetoothOn) "เปิด" else "ปิด"} • Wi-Fi: ${if (radioHealth.wifiOn) "เปิด" else "ปิด"} • พิกัด: ${if (radioHealth.locationOn) "เปิด" else "ปิด"}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (radioHealth.bluetoothOn) BaanColors.TealDark else BaanColors.SosRed
+                        color = if (radioHealth.bluetoothOn) colors.tealDark else colors.sosRed
                     )
-                    Text("BLE-Direct: ${radioHealth.bleStatus}", style = MaterialTheme.typography.bodySmall, color = BaanColors.TextSecondary)
-                    Text("Nearby GNC: ${radioHealth.gncStatus}", style = MaterialTheme.typography.bodySmall, color = BaanColors.TextSecondary)
+                    Text("BLE-Direct: ${radioHealth.bleStatus}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text("Nearby GNC: ${radioHealth.gncStatus}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     Text(
-                        text = "นโยบายตอนพับแอป: รับ ว.2 + SOS ทันที, พักการส่งรูปใหญ่จนกว่าจะเปิดแอป",
+                        text = "ตอนพับแอป: รับ ว.2 + SOS ทันที, พักส่งรูปใหญ่จนกว่าจะเปิดแอป",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BaanColors.TealDark
+                        color = colors.tealDark
                     )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-
                 if (!radioHealth.batteryUnrestricted) {
-                    OutlinedButton(
+                    Button(
                         onClick = onRequestBatteryExemption,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("ปลดล็อกไม่จำกัดแบต (กัน Android แช่แข็งวิทยุตอนปิดจอ)")
+                        Text("เปิดสิทธิ์รับวิทยุ ว.2 ตอนปิดหน้าจอ", fontWeight = FontWeight.Bold)
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
                 } else {
                     Text(
-                        text = "✓ ปลดล็อกรับวิทยุ ว.2 ตอนปิดหน้าจอเรียบร้อยแล้ว",
+                        text = "✓ เปิดสิทธิ์รับวิทยุ ว.2 ตอนปิดหน้าจอเรียบร้อยแล้ว",
                         style = MaterialTheme.typography.bodySmall,
-                        color = BaanColors.SafeGreen,
+                        color = colors.safeGreen,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                if (peers.isEmpty()) {
-                    Text(
-                        "ยังไม่พบเครื่องในครอบครัวระยะใกล้ (กำลังสแกนอัตโนมัติ...)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BaanColors.TextSecondary
-                    )
-                } else {
-                    peers.forEach { peer ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = peer.deviceId != null) {
-                                    peer.deviceId?.let {
-                                        onSelectDirectChat(it)
-                                        onDismiss()
-                                    }
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                MemberAvatar(peer.displayName, size = 30.dp, isOnline = peer.connected)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(peer.displayName, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("[${peer.transport}]", style = MaterialTheme.typography.labelSmall, color = BaanColors.TealPrimary)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (peer.connected) "เชื่อมแล้ว" else "กำลังเชื่อม...",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (peer.connected) BaanColors.SafeGreen else BaanColors.RadioAmber
-                                )
-                                if (peer.deviceId != null) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "แชทส่วนตัว", tint = BaanColors.DmPurple, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = BaanColors.Hairline)
-
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.BatterySaver, contentDescription = null, tint = BaanColors.RadioAmber)
+                        Icon(Icons.Default.BatterySaver, contentDescription = null, tint = colors.radioAmber)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
-                            Text("โหมดประหยัดแบตสูงสุด", fontWeight = FontWeight.SemiBold)
-                            Text("ลดรอบสแกนเมื่อไฟดับยาวหลายวัน", style = MaterialTheme.typography.bodySmall, color = BaanColors.TextSecondary)
+                            Text("โหมดประหยัดแบตสูงสุด", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text("ลดรอบสแกนเมื่อไฟดับยาวหลายวัน", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                     }
                     Switch(checked = config.batterySaverMode, onCheckedChange = onSetBatterySaver)
                 }
             }
 
-            // 4. Nostr Public Relays
+            // 6. Nostr Relays
             SettingsCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Cloud, contentDescription = null, tint = BaanColors.NostrBlue)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Cloud, contentDescription = null, tint = colors.nostrBlue)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Nostr Public Relays (เมื่อมีเน็ต)", style = MaterialTheme.typography.titleSmall)
+                        Text("Nostr Public Relays", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { editingRelays = !editingRelays }) {
                         Text(if (editingRelays) "ปิด" else "แก้ไข")
@@ -401,19 +528,26 @@ fun NetworkSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Box(
                                 modifier = Modifier
                                     .size(9.dp)
-                                    .background(if (relay.connected) BaanColors.SafeGreen else Color(0xFF9CA3AF), CircleShape)
+                                    .background(if (relay.connected) colors.safeGreen else Color(0xFF9CA3AF), CircleShape)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(relay.url.removePrefix("wss://"), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = relay.url.removePrefix("wss://"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (relay.connected) "ออนไลน์" else "ออฟไลน์",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (relay.connected) BaanColors.SafeGreen else BaanColors.TextSecondary
+                            color = if (relay.connected) colors.safeGreen else colors.textSecondary
                         )
                     }
                 }
@@ -422,12 +556,12 @@ fun NetworkSettingsSheet(
                     OutlinedTextField(
                         value = relaysDraft,
                         onValueChange = { relaysDraft = it },
-                        label = { Text("ใส่ URL Relay บรรทัดละ 1 แห่ง") },
+                        label = { Text("URL Relay บรรทัดละ 1 แห่ง") },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onUpdateRelays(relaysDraft); editingRelays = false }) { Text("บันทึก") }
                         OutlinedButton(onClick = {
                             relaysDraft = FamilyPrefs.DEFAULT_RELAYS.joinToString("\n")
@@ -438,19 +572,16 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 5. Offline APK Share
+            // 7. Offline Self-APK Share (stacked full-width buttons -> ZERO text wrapping issues!)
             SettingsCard {
-                Text("แชร์ไฟล์ติดตั้ง APK แบบไร้เน็ต", style = MaterialTheme.typography.titleSmall)
+                Text("แชร์ไฟล์ติดตั้ง APK แบบไร้เน็ต", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 Text(
                     "ส่งแอปนี้ให้คนในบ้านติดตั้งได้ทันทีแม้ไม่มีอินเทอร์เน็ต",
                     style = MaterialTheme.typography.bodySmall,
-                    color = BaanColors.TextSecondary
+                    color = colors.textSecondary
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
                             val intent = ApkShareHelper.createShareIntent(context)
@@ -460,24 +591,28 @@ fun NetworkSettingsSheet(
                                 Toast.makeText(context, "ไม่สามารถเตรียมไฟล์ APK ได้", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("ส่งไฟล์ APK")
+                        Text("ส่งไฟล์ APK (Bluetooth / Quick Share)")
                     }
                     Button(
                         onClick = onToggleApkHttpServer,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (apkServerUrl != null) BaanColors.SosRed else BaanColors.TealPrimary
+                            containerColor = if (apkServerUrl != null) colors.sosRed else colors.tealPrimary
                         )
                     ) {
-                        Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (apkServerUrl != null) "ปิดลิงก์โหลด" else "เปิด QR โหลด")
+                        Text(if (apkServerUrl != null) "ปิดลิงก์โหลดผ่าน Wi-Fi" else "เปิด QR โหลดผ่าน Wi-Fi ไร้เน็ต", color = Color.White)
                     }
                 }
                 if (apkServerUrl != null) {
@@ -486,7 +621,7 @@ fun NetworkSettingsSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(apkServerUrl, style = MaterialTheme.typography.titleSmall, color = BaanColors.TealPrimary)
+                        Text(apkServerUrl, style = MaterialTheme.typography.titleSmall, color = colors.tealPrimary)
                         Spacer(modifier = Modifier.height(8.dp))
                         if (apkQrBitmap != null) {
                             Image(
@@ -503,23 +638,76 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 6. Leave Family
+            // 8. Leave Family
             OutlinedButton(
                 onClick = { confirmLeave = true },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, BaanColors.SosRed)
+                border = BorderStroke(1.dp, colors.sosRed)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = BaanColors.SosRed)
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = colors.sosRed)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("ออกจากวงครอบครัวนี้", color = BaanColors.SosRed, fontWeight = FontWeight.Bold)
+                Text("ออกจากวงครอบครัวนี้", color = colors.sosRed, fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    // Confirm remove member dialog
+    memberPendingRemove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { memberPendingRemove = null },
+            containerColor = colors.surface,
+            title = { Text("นำ \"${target.nickname}\" ออกจากวง?") },
+            text = {
+                Text(
+                    "รายชื่อของ ${target.nickname} จะถูกลบออกจากทุกเครื่องในครอบครัว และไม่รับข้อความหรือเสียงวิทยุใหม่จากเครื่องนี้อีก (ประวัติแชทเดิมจะยังเก็บไว้ดูได้)"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveMember(target)
+                        memberPendingRemove = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed)
+                ) { Text("ยืนยันนำออก", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPendingRemove = null }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    // Confirm rotate family key dialog
+    if (confirmRotateKey) {
+        AlertDialog(
+            onDismissRequest = { confirmRotateKey = false },
+            containerColor = colors.surface,
+            title = { Text("รีเซ็ตคีย์วงครอบครัวใหม่?") },
+            text = {
+                Text("ระบบจะสร้างรหัสเข้ารหัสใหม่ทั้งหมด เครื่องที่หายหรือถูกนำออกจะไม่สามารถถอดรหัสข้อความใหม่ได้อีก โดยสมาชิกที่เหลือต้องสแกน QR ใหม่จากเครื่องหลักนี้")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRotateKey = false
+                        onRotateFamilyKey()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.radioAmber)
+                ) { Text("ยืนยันสร้างคีย์ใหม่", color = Color.White) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRotateKey = false }) { Text("ยกเลิก") }
+            }
+        )
     }
 
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
+            containerColor = colors.surface,
             title = { Text("ออกจากวงครอบครัว?") },
             text = { Text("ข้อความและคีย์เข้ารหัสของวงนี้บนเครื่องจะถูกลบออก คุณสามารถสแกน QR เข้าใหม่ได้ภายหลัง") },
             confirmButton = {
@@ -529,8 +717,8 @@ fun NetworkSettingsSheet(
                         onDismiss()
                         onLeaveFamily()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = BaanColors.SosRed)
-                ) { Text("ยืนยันออก") }
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed)
+                ) { Text("ยืนยันออก", color = Color.White) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmLeave = false }) { Text("ยกเลิก") }
@@ -541,14 +729,15 @@ fun NetworkSettingsSheet(
 
 @Composable
 private fun SettingsCard(content: @Composable () -> Unit) {
+    val colors = BaanTheme.colors
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = BaanColors.Surface,
-        shadowElevation = 1.dp,
-        border = BorderStroke(1.dp, BaanColors.Hairline)
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+        border = BorderStroke(1.dp, colors.hairline)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             content()
         }
     }

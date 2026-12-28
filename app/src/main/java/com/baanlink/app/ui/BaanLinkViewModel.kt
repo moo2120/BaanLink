@@ -45,6 +45,8 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     private val voicePlayer = VoiceNotePlayer(app)
 
     val config: StateFlow<FamilyConfig?> = prefs.configFlow
+    val darkMode: StateFlow<Boolean> = prefs.darkModeFlow
+    val fontScalePreset: StateFlow<com.baanlink.app.model.AppFontScalePreset> = prefs.fontPresetFlow
     val allMessages: StateFlow<List<StoredMessage>> = coordinator.messages
     val peers: StateFlow<List<PeerInfo>> = coordinator.peers
     val familyMembers: StateFlow<List<FamilyMember>> = coordinator.familyMembers
@@ -144,11 +146,48 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         prefs.currentConfig?.let { cfg ->
             db.refresh(cfg.groupId)
         }
-        // Silent, battery-friendly auto-update check (max once every 6 hours, skips when offline)
         viewModelScope.launch {
             delay(2500L)
             updateManager.checkForUpdates(manual = false)
         }
+        viewModelScope.launch {
+            coordinator.selfRemovedEvents.collect { reason ->
+                leaveFamily()
+                showBanner(reason)
+            }
+        }
+    }
+
+    fun toggleDarkMode() {
+        prefs.setDarkMode(!prefs.darkModeFlow.value)
+    }
+
+    fun setFontScalePreset(preset: com.baanlink.app.model.AppFontScalePreset) {
+        prefs.setFontScalePreset(preset)
+        showBanner("ปรับขนาดตัวอักษรเป็น \"${preset.label}\" แล้ว")
+    }
+
+    fun removeMemberAsAdmin(member: FamilyMember) {
+        coordinator.removeMemberAsAdmin(member.deviceId, member.nickname)
+        if (_selectedTargetId.value == member.deviceId) {
+            _selectedTargetId.value = null
+        }
+        showBanner("นำ \"${member.nickname}\" ออกจากรายชื่อสมาชิกแล้ว")
+    }
+
+    fun claimAdminForLegacyGroup() {
+        prefs.claimAdminForLegacyGroup()
+        showBanner("ตั้งเครื่องนี้เป็นเครื่องหลักเรียบร้อยแล้ว")
+    }
+
+    fun rotateFamilyKeyAsAdmin() {
+        val oldGroupId = prefs.currentConfig?.groupId
+        val updated = prefs.rotateFamilyKey() ?: return
+        if (oldGroupId != null) db.clearGroup(oldGroupId)
+        _selectedTargetId.value = null
+        db.refresh(updated.groupId)
+        startNetworking(forceRestart = true)
+        showBanner("สร้างคีย์วงครอบครัวใหม่แล้ว กรุณาให้สมาชิกที่เหลือสแกน QR ใหม่")
     }
 
     fun checkUpdatesManually() {
@@ -201,13 +240,18 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         val cfg = prefs.createNewFamily(familyName, nickname)
         db.refresh(cfg.groupId)
         startNetworking(forceRestart = true)
-        showBanner("สร้างวง \"${cfg.familyName}\" เรียบร้อย แชร์ QR ให้คนในบ้านได้เลย")
+        showBanner("สร้างวง \"${cfg.familyName}\" เรียบร้อย (เครื่องนี้เป็นเครื่องหลัก)")
     }
 
     fun joinFamilyByUri(rawUri: String, nickname: String): String? {
         val invite = FamilyCrypto.parseInviteUri(rawUri)
             ?: return "รหัสหรือ QR วงครอบครัวไม่ถูกต้อง กรุณาลองใหม่"
-        val cfg = prefs.joinFamily(invite.familyName, invite.familyKeyBase64, nickname)
+        val cfg = prefs.joinFamily(
+            familyName = invite.familyName,
+            familyKeyBase64 = invite.familyKeyBase64,
+            nickname = nickname,
+            adminDeviceId = invite.adminDeviceId
+        )
         db.refresh(cfg.groupId)
         startNetworking(forceRestart = true)
         showBanner("เข้าร่วมวง \"${cfg.familyName}\" สำเร็จ")

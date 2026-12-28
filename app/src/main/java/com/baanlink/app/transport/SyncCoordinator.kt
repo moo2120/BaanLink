@@ -54,6 +54,9 @@ class SyncCoordinator(
     private val _incomingSosAlerts = MutableSharedFlow<FamilyPacket>(extraBufferCapacity = 8)
     val incomingSosAlerts: SharedFlow<FamilyPacket> = _incomingSosAlerts.asSharedFlow()
 
+    private val _selfRemovedEvents = MutableSharedFlow<String>(extraBufferCapacity = 2)
+    val selfRemovedEvents: SharedFlow<String> = _selfRemovedEvents.asSharedFlow()
+
     private val _isAppInForeground = MutableStateFlow(true)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
@@ -286,6 +289,20 @@ class SyncCoordinator(
         }
     }
 
+    fun removeMemberAsAdmin(targetDeviceId: String, targetName: String) {
+        val cfg = prefs.currentConfig ?: return
+        if (!cfg.isAdmin || targetDeviceId == cfg.deviceId) return
+        scope.launch {
+            db.revokeMember(cfg.groupId, targetDeviceId)
+            sendPacket(
+                type = PacketType.MEMBER_REMOVED,
+                text = "เครื่องหลักนำ $targetName ออกจากวงครอบครัว",
+                targetId = targetDeviceId,
+                targetName = targetName
+            )
+        }
+    }
+
     fun startLiveWalkieTalkie(targetId: String? = null): Boolean {
         val cfg = prefs.currentConfig ?: return false
         bleMesh.boostConnectionPriorityTemporarily()
@@ -334,7 +351,7 @@ class SyncCoordinator(
         scope.launch {
             when (frame) {
                 is MeshFrame.Hello -> {
-                    if (frame.deviceId != cfg.deviceId) {
+                    if (frame.deviceId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, frame.deviceId)) {
                         db.upsertMember(cfg.groupId, frame.deviceId, frame.nickname)
                         if (isBle) {
                             bleMesh.updatePeerIdentity(fromEndpointId, frame.deviceId, frame.nickname)
@@ -346,14 +363,11 @@ class SyncCoordinator(
                 is MeshFrame.Ping -> Unit
                 is MeshFrame.Inventory -> {
                     val inForeground = _isAppInForeground.value
-                    // Background battery saving policy:
-                    // When backgrounded, request ONLY SOS (Walkie-Talkie arrives directly via PTT frames)
-                    // and DEFER heavy images (and regular chat) until the user opens the app!
                     val missing = frame.items
                         .filter { !db.hasMessage(it.messageId) }
                         .filter { item ->
                             if (inForeground) true
-                            else item.type == PacketType.SOS
+                            else item.type == PacketType.SOS || item.type == PacketType.MEMBER_REMOVED
                         }
                         .map { it.messageId }
                     if (missing.isNotEmpty()) {
@@ -366,7 +380,6 @@ class SyncCoordinator(
                     val inForeground = _isAppInForeground.value
                     val toSend = db.getMessagesByIdsPrioritized(cfg.groupId, frame.messageIds)
                         .filter { msg ->
-                            // Never push heavy images while this phone is backgrounded to protect battery!
                             inForeground || !msg.packet.type.isHeavyMedia
                         }
                     for (msg in toSend) {
@@ -408,6 +421,7 @@ class SyncCoordinator(
     ) {
         val ptt = FamilyCrypto.decryptPtt(envelope, cfg.familyKeyBase64) ?: return
         if (ptt.senderId == cfg.deviceId) return
+        if (db.isMemberRevoked(cfg.groupId, ptt.senderId)) return
 
         val chunkKey = "${ptt.sessionId}:${ptt.seq}:${ptt.isEnd}"
         val now = System.currentTimeMillis()
@@ -459,19 +473,51 @@ class SyncCoordinator(
         val packet = FamilyCrypto.decryptPacket(envelope, cfg.familyKeyBase64) ?: return
         if (packet.groupId != cfg.groupId) return
 
+        // Handle signed Admin member removal command
+        if (packet.type == PacketType.MEMBER_REMOVED) {
+            val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
+            val removedId = packet.targetId
+            if (authorized && !removedId.isNullOrBlank()) {
+                val isNewRevoke = db.upsertMessage(
+                    packet = packet,
+                    encryptedEnvelope = envelope,
+                    isMine = packet.senderId == cfg.deviceId,
+                    syncedGnc = fromGncEndpoint != null,
+                    syncedBle = fromBlePeer != null,
+                    syncedNostr = fromGncEndpoint == null && fromBlePeer == null
+                )
+                if (removedId == cfg.deviceId) {
+                    _selfRemovedEvents.tryEmit("เครื่องหลักได้นำเครื่องนี้ออกจากวงครอบครัวแล้ว")
+                    return
+                }
+                db.revokeMember(cfg.groupId, removedId)
+                if (!isNewRevoke) return
+            } else {
+                return
+            }
+        }
+
+        if (packet.senderId != cfg.deviceId && db.isMemberRevoked(cfg.groupId, packet.senderId)) {
+            return
+        }
+
         val fromGnc = fromGncEndpoint != null
         val fromBle = fromBlePeer != null
         val fromNostr = !fromGnc && !fromBle
         val isMine = packet.senderId == cfg.deviceId
 
-        val isNew = db.upsertMessage(
-            packet = packet,
-            encryptedEnvelope = envelope,
-            isMine = isMine,
-            syncedGnc = fromGnc,
-            syncedBle = fromBle,
-            syncedNostr = fromNostr
-        )
+        val isNew = if (packet.type == PacketType.MEMBER_REMOVED) {
+            true
+        } else {
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = isMine,
+                syncedGnc = fromGnc,
+                syncedBle = fromBle,
+                syncedNostr = fromNostr
+            )
+        }
 
         if (!isNew) return
 
@@ -480,7 +526,6 @@ class SyncCoordinator(
             _incomingSosAlerts.tryEmit(packet)
         }
 
-        // In background, skip relaying heavy images over BLE/GNC/Nostr until app is opened
         val allowHeavyRelay = _isAppInForeground.value || !packet.type.isHeavyMedia
         if (!allowHeavyRelay) return
 

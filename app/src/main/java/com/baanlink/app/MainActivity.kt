@@ -4,11 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,7 +35,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Auto-heal BLE/GNC scanning whenever user returns from Settings or lockscreen
         if (viewModel.config.value != null && !hasMissingRuntimePermissions()) {
             viewModel.ensureMeshHealthy()
         }
@@ -44,7 +45,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            BaanLinkTheme {
+            val darkMode by viewModel.darkMode.collectAsState()
+            val fontPreset by viewModel.fontScalePreset.collectAsState()
+
+            // Dynamically adapt system status/nav bar icon contrast when switching Dark <-> Light mode
+            LaunchedEffect(darkMode) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkMode) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkMode) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
+
+            BaanLinkTheme(darkTheme = darkMode, fontPreset = fontPreset) {
                 val config by viewModel.config.collectAsState()
                 val messages by viewModel.visibleMessages.collectAsState()
                 val latestSafety by viewModel.latestSafetyUpdates.collectAsState()
@@ -74,7 +94,6 @@ class MainActivity : ComponentActivity() {
                 ) {
                     missingPerms = hasMissingRuntimePermissions()
                     if (config != null) {
-                        // Force restart BLE/GNC immediately once runtime permissions are granted!
                         viewModel.startNetworking(forceRestart = true)
                     }
                 }
@@ -93,6 +112,8 @@ class MainActivity : ComponentActivity() {
                 val activeConfig = config
                 if (activeConfig == null) {
                     OnboardingScreen(
+                        darkMode = darkMode,
+                        onToggleDarkMode = viewModel::toggleDarkMode,
                         onCreateFamily = { familyName, nickname ->
                             viewModel.createFamily(familyName, nickname)
                         },
@@ -103,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     HomeScreen(
                         config = activeConfig,
+                        darkMode = darkMode,
                         messages = messages,
                         latestSafetyUpdates = latestSafety,
                         members = members,
@@ -124,6 +146,11 @@ class MainActivity : ComponentActivity() {
                         statusBanner = statusBanner,
                         apkServerUrl = apkServerUrl,
                         missingPermissions = missingPerms,
+                        onToggleDarkMode = viewModel::toggleDarkMode,
+                        onSetFontPreset = viewModel::setFontScalePreset,
+                        onRemoveMember = viewModel::removeMemberAsAdmin,
+                        onClaimAdmin = viewModel::claimAdminForLegacyGroup,
+                        onRotateFamilyKey = viewModel::rotateFamilyKeyAsAdmin,
                         onRequestPermissions = {
                             permissionLauncher.launch(requiredRuntimePermissions().toTypedArray())
                         },

@@ -8,6 +8,7 @@ import java.util.UUID
 enum class PacketType(val priority: Int) {
     SOS(0),
     SAFE(1),
+    MEMBER_REMOVED(1),
     TEXT(2),
     VOICE(3),
     IMAGE(4),
@@ -30,16 +31,33 @@ enum class DeliverySource {
     BOTH
 }
 
+enum class AppFontScalePreset(val label: String, val multiplier: Float) {
+    NORMAL("ปกติ", 1.0f),
+    LARGE("ใหญ่", 1.12f),
+    EXTRA_LARGE("ใหญ่มาก", 1.24f);
+
+    companion object {
+        fun fromName(name: String?): AppFontScalePreset =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: NORMAL
+    }
+}
+
 data class FamilyConfig(
     val familyName: String,
     val familyKeyBase64: String,
     val groupId: String,
     val deviceId: String,
     val nickname: String,
+    val adminDeviceId: String,
     val nostrPrivKeyHex: String,
     val relays: List<String>,
-    val batterySaverMode: Boolean
+    val batterySaverMode: Boolean,
+    val darkMode: Boolean = false,
+    val fontScalePreset: AppFontScalePreset = AppFontScalePreset.NORMAL
 ) {
+    val isAdmin: Boolean
+        get() = adminDeviceId.isNotBlank() && adminDeviceId == deviceId
+
     val gncServiceId: String
         get() = "com.baanlink.v1.${groupId.take(12)}"
 
@@ -76,7 +94,8 @@ data class FamilyPacket(
     val timestampMs: Long = System.currentTimeMillis(),
     val ttl: Int = DEFAULT_TTL
 ) {
-    val isDirectMessage: Boolean get() = !targetId.isNullOrBlank()
+    val isDirectMessage: Boolean
+        get() = !targetId.isNullOrBlank() && type != PacketType.MEMBER_REMOVED
 
     fun toJson(): String {
         val obj = JSONObject()
@@ -222,10 +241,6 @@ data class AppUpdateInfo(
     val apkSizeBytes: Long
 )
 
-/**
- * Inventory item with optional packet type so background devices can defer heavy IMAGE transfers
- * until the user opens the app, while immediately syncing SOS/SAFE/TEXT.
- */
 data class InventoryItem(
     val messageId: String,
     val type: PacketType
@@ -247,15 +262,6 @@ data class InventoryItem(
     }
 }
 
-/**
- * Wire protocol frames exchanged over BLE and GNC between family peers.
- * - HELLO: announces deviceId + nickname
- * - PING: lightweight keep-alive heartbeat to detect and evict ghost connections
- * - INV: list of recent messageId|type items this device holds
- * - REQ: list of missing messageIds requested from peer
- * - PKT: encrypted FamilyPacket envelope + remaining TTL
- * - PTT: encrypted real-time Walkie-Talkie audio chunk
- */
 sealed class MeshFrame {
     data class Hello(val deviceId: String, val nickname: String) : MeshFrame()
     data class Ping(val ts: Long = System.currentTimeMillis()) : MeshFrame()

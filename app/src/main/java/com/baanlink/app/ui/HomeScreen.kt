@@ -18,18 +18,24 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,11 +44,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -52,10 +60,11 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -91,6 +100,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -107,6 +117,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.baanlink.app.media.IncomingSpeaker
 import com.baanlink.app.media.MediaHelper
+import com.baanlink.app.model.AppFontScalePreset
 import com.baanlink.app.model.AppUpdateInfo
 import com.baanlink.app.model.DeliverySource
 import com.baanlink.app.model.FamilyConfig
@@ -117,8 +128,9 @@ import com.baanlink.app.model.RadioHealth
 import com.baanlink.app.model.RelayStatus
 import com.baanlink.app.model.StoredMessage
 import com.baanlink.app.service.UpdateCheckState
-import com.baanlink.app.ui.theme.BaanColors
+import com.baanlink.app.ui.theme.BaanTheme
 import com.baanlink.app.ui.theme.EmilMotion
+import com.baanlink.app.ui.theme.ReadableContentScale
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     CHAT("แชท", Icons.AutoMirrored.Filled.Chat),
@@ -126,9 +138,11 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     EMERGENCY("ฉุกเฉิน", Icons.Default.Shield)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     config: FamilyConfig,
+    darkMode: Boolean,
     messages: List<StoredMessage>,
     latestSafetyUpdates: List<StoredMessage>,
     members: List<FamilyMember>,
@@ -150,6 +164,11 @@ fun HomeScreen(
     statusBanner: String?,
     apkServerUrl: String?,
     missingPermissions: Boolean,
+    onToggleDarkMode: () -> Unit,
+    onSetFontPreset: (AppFontScalePreset) -> Unit,
+    onRemoveMember: (FamilyMember) -> Unit,
+    onClaimAdmin: () -> Unit,
+    onRotateFamilyKey: () -> Unit,
     onRequestPermissions: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onSelectChannel: (String?) -> Unit,
@@ -175,19 +194,24 @@ fun HomeScreen(
     onLeaveFamily: () -> Unit,
     onClearBanner: () -> Unit
 ) {
+    val colors = BaanTheme.colors
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val imeVisible = WindowInsets.isImeVisible
 
     var activeTab by remember { mutableStateOf(MainTab.CHAT) }
     var showSettings by remember { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
     var sosNote by remember { mutableStateOf("") }
     var fullscreenImageBase64 by remember { mutableStateOf<String?>(null) }
-    var dismissedBatteryHint by remember { mutableStateOf(false) }
 
     val connectedPeers = peers.count { it.connected }
     val connectedRelays = relays.count { it.connected }
     val totalChatUnread = unreadCounts.values.sum()
+    val hasSettingsAttention =
+        updateState is UpdateCheckState.Available ||
+            updateState is UpdateCheckState.ReadyToInstall ||
+            !radioHealth.batteryUnrestricted
 
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
@@ -197,20 +221,20 @@ fun HomeScreen(
     }
 
     Scaffold(
-        containerColor = BaanColors.Canvas,
+        containerColor = colors.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BaanColors.Surface)
+                    .background(colors.surface)
                     .statusBarsPadding()
             ) {
-                // Clean, calm, jargon-free top bar
+                // Compact 1-row Top Bar (~52dp) with Dark/Light shortcut + Settings
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -221,102 +245,123 @@ fun HomeScreen(
                     ) {
                         Text(
                             text = config.familyName,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = BaanColors.TextPrimary,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
                         val (dotColor, humanStatus) = when {
                             !radioHealth.bluetoothOn && connectedRelays == 0 ->
-                                BaanColors.SosRed to "บลูทูธปิดอยู่ • แตะเพื่อดูวิธีเปิด"
+                                colors.sosRed to "บลูทูธปิดอยู่ • แตะตั้งค่า"
                             connectedPeers > 0 && connectedRelays > 0 ->
-                                BaanColors.SafeGreen to "พร้อมสื่อสาร • ใกล้ตัว $connectedPeers เครื่อง + ออนไลน์"
+                                colors.safeGreen to "ใกล้ตัว $connectedPeers • ออนไลน์"
                             connectedPeers > 0 ->
-                                BaanColors.SafeGreen to "โหมดไร้เน็ต • เจอคนในบ้าน $connectedPeers เครื่อง"
+                                colors.safeGreen to "ไร้เน็ต • ใกล้ตัว $connectedPeers เครื่อง"
                             connectedRelays > 0 ->
-                                BaanColors.NostrBlue to "ออนไลน์ • พร้อมส่งข้อความข้ามพื้นที่"
+                                colors.nostrBlue to "ออนไลน์ • พร้อมสื่อสาร"
                             else ->
-                                BaanColors.RadioAmber to "กำลังหาสัญญาณคนในบ้านใกล้ตัว..."
+                                colors.radioAmber to "กำลังหาคนในบ้านใกล้ตัว..."
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
+                                    .size(8.dp)
                                     .background(dotColor, CircleShape)
                             )
-                            Spacer(modifier = Modifier.width(7.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = humanStatus,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = BaanColors.TextSecondary,
-                                fontWeight = FontWeight.Medium,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
+                    // 1-Tap Dark / Light Mode Shortcut
+                    TactileCard(
+                        onClick = onToggleDarkMode,
+                        modifier = Modifier.size(40.dp),
+                        containerColor = colors.surfaceMuted,
+                        shadowElevation = 0.dp,
+                        shape = CircleShape
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = if (darkMode) "โหมดสว่าง" else "โหมดมืด",
+                                tint = if (darkMode) colors.radioAmber else colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Compact Settings / QR Button with subtle attention dot
                     TactileCard(
                         onClick = { showSettings = true },
-                        containerColor = BaanColors.SurfaceMuted,
+                        modifier = Modifier.size(40.dp),
+                        containerColor = colors.surfaceMuted,
                         shadowElevation = 0.dp,
-                        shape = RoundedCornerShape(14.dp)
+                        shape = CircleShape
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
                                 contentDescription = "ตั้งค่าและ QR",
-                                tint = BaanColors.TextPrimary,
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "ตั้งค่า",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = BaanColors.TextPrimary
-                            )
+                            if (hasSettingsAttention) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .align(Alignment.TopEnd)
+                                        .padding(1.dp)
+                                        .background(colors.sosRed, CircleShape)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Hairline divider
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(BaanColors.Hairline)
+                        .background(colors.hairline)
                 )
 
-                // Live incoming Walkie-Talkie banner (shows on any tab!)
+                // Live incoming Walkie-Talkie banner
                 AnimatedVisibility(
                     visible = incomingSpeaker != null,
-                    enter = expandVertically(tween(EmilMotion.ENTER_MS, easing = EmilMotion.EaseOut)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180, easing = EmilMotion.EaseOut)) + fadeOut(tween(140))
+                    enter = expandVertically(tween(EmilMotion.ENTER_MS, easing = EmilMotion.EaseOut)) + fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(160, easing = EmilMotion.EaseOut)) + fadeOut(tween(120))
                 ) {
                     val speaker = incomingSpeaker
                     if (speaker != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(BaanColors.SafeGreen)
+                                .background(colors.safeGreen)
                                 .clickable { activeTab = MainTab.RADIO }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = Color.White)
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "${speaker.senderName} กำลังพูดผ่านวิทยุ${if (speaker.isPrivate) " (ส่วนตัว)" else ""}...",
+                                    text = "${speaker.senderName} กำลังพูด${if (speaker.isPrivate) " (ส่วนตัว)" else ""}...",
                                     color = Color.White,
-                                    style = MaterialTheme.typography.titleSmall
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             TextButton(onClick = { onTogglePttMute(!isPttMuted) }) {
@@ -330,7 +375,7 @@ fun HomeScreen(
                     }
                 }
 
-                // GitHub Auto-Update Banner (only shown when a newer release exists!)
+                // GitHub Auto-Update Banner (only when newer release exists or downloading)
                 UpdateBanner(
                     state = updateState,
                     onDownload = onDownloadUpdate,
@@ -338,131 +383,103 @@ fun HomeScreen(
                     onDismiss = onDismissUpdate
                 )
 
-                // Permissions banner (only if missing)
+                // Missing permissions compact banner
                 if (missingPermissions) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(BaanColors.RadioBg)
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                            .background(colors.radioBg)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "อนุญาตสิทธิ์บลูทูธและพิกัด เพื่อให้สื่อสารตอนไร้เน็ตได้",
+                            text = "อนุญาตสิทธิ์บลูทูธ/พิกัด เพื่อใช้ตอนไร้เน็ต",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF92400E),
+                            color = colors.radioOnBg,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = onRequestPermissions,
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BaanColors.RadioAmber),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.radioAmber),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
-                            Text("อนุญาต", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                } else if (!radioHealth.batteryUnrestricted && !dismissedBatteryHint) {
-                    // 1-tap Battery Unrestricted banner so background Walkie-Talkie never gets frozen
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(BaanColors.TealSoft)
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "เปิดสิทธิ์รับเสียงวิทยุ ว.2 และ SOS ตอนปิดหน้าจอ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = BaanColors.TealDark,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(
-                                onClick = onRequestBatteryExemption,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BaanColors.TealPrimary),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("เปิดใช้งาน", fontWeight = FontWeight.Bold)
-                            }
-                            IconButton(
-                                onClick = { dismissedBatteryHint = true },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "ซ่อน", tint = BaanColors.TealDark, modifier = Modifier.size(18.dp))
-                            }
+                            Text("อนุญาต", fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
             }
         },
         bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BaanColors.Surface)
-                    .navigationBarsPadding()
-                    .imePadding()
-            ) {
-                Box(
+            // Auto-hide Bottom Tabs while keyboard is open to maximize Chat reading space (+68dp!)
+            if (!imeVisible || activeTab != MainTab.CHAT) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(1.dp)
-                        .background(BaanColors.Hairline)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .background(colors.surface)
+                        .navigationBarsPadding()
                 ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
-                        val accent = when (tab) {
-                            MainTab.CHAT -> BaanColors.TealPrimary
-                            MainTab.RADIO -> BaanColors.RadioAmber
-                            MainTab.EMERGENCY -> BaanColors.SosRed
-                        }
-                        val softBg = when (tab) {
-                            MainTab.CHAT -> BaanColors.TealSoft
-                            MainTab.RADIO -> BaanColors.RadioBg
-                            MainTab.EMERGENCY -> BaanColors.SosBg
-                        }
-                        val badge = if (tab == MainTab.CHAT && totalChatUnread > 0) totalChatUnread else 0
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(colors.hairline)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            val accent = when (tab) {
+                                MainTab.CHAT -> colors.tealPrimary
+                                MainTab.RADIO -> colors.radioAmber
+                                MainTab.EMERGENCY -> colors.sosRed
+                            }
+                            val softBg = when (tab) {
+                                MainTab.CHAT -> colors.tealSoft
+                                MainTab.RADIO -> colors.radioBg
+                                MainTab.EMERGENCY -> colors.sosBg
+                            }
+                            val badge = if (tab == MainTab.CHAT && totalChatUnread > 0) totalChatUnread else 0
 
-                        TactileCard(
-                            onClick = { activeTab = tab },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(62.dp),
-                            containerColor = if (selected) softBg else Color.Transparent,
-                            borderColor = if (selected) accent.copy(alpha = 0.25f) else Color.Transparent,
-                            shadowElevation = 0.dp,
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                            TactileCard(
+                                onClick = { activeTab = tab },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp),
+                                containerColor = if (selected) softBg else Color.Transparent,
+                                borderColor = if (selected) accent.copy(alpha = 0.25f) else Color.Transparent,
+                                shadowElevation = 0.dp,
+                                shape = RoundedCornerShape(14.dp)
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
                                     Box {
                                         Icon(
                                             imageVector = tab.icon,
                                             contentDescription = tab.label,
-                                            tint = if (selected) accent else BaanColors.TextSecondary,
-                                            modifier = Modifier.size(26.dp)
+                                            tint = if (selected) accent else colors.textSecondary,
+                                            modifier = Modifier.size(22.dp)
                                         )
                                         if (badge > 0) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
-                                                    .background(BaanColors.SosRed, CircleShape)
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    .background(colors.sosRed, CircleShape)
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
                                             ) {
                                                 Text(
                                                     text = if (badge > 9) "9+" else "$badge",
@@ -474,12 +491,15 @@ fun HomeScreen(
                                             }
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = tab.label,
-                                        color = if (selected) accent else BaanColors.TextSecondary,
+                                        color = if (selected) accent else colors.textSecondary,
                                         fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        fontSize = 14.sp
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -492,8 +512,8 @@ fun HomeScreen(
         AnimatedContent(
             targetState = activeTab,
             transitionSpec = {
-                fadeIn(tween(180, easing = EmilMotion.EaseOut)) togetherWith
-                    fadeOut(tween(130, easing = EmilMotion.EaseOut))
+                fadeIn(tween(160, easing = EmilMotion.EaseOut)) togetherWith
+                    fadeOut(tween(120, easing = EmilMotion.EaseOut))
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -545,6 +565,7 @@ fun HomeScreen(
                 )
 
                 MainTab.EMERGENCY -> EmergencyTabContent(
+                    fontPreset = config.fontScalePreset,
                     latestSafetyUpdates = latestSafetyUpdates,
                     onSendSafe = onSendSafe,
                     onOpenSosConfirm = { showSosDialog = true },
@@ -563,22 +584,22 @@ fun HomeScreen(
     if (showSosDialog) {
         AlertDialog(
             onDismissRequest = { showSosDialog = false },
-            containerColor = BaanColors.Surface,
-            shape = RoundedCornerShape(22.dp),
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(20.dp),
             icon = {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
-                        .background(BaanColors.SosBg, CircleShape),
+                        .size(52.dp)
+                        .background(colors.sosBg, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = BaanColors.SosRed, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = colors.sosRed, modifier = Modifier.size(30.dp))
                 }
             },
             title = {
                 Text(
                     "ยืนยันส่งสัญญาณ SOS?",
-                    color = BaanColors.SosRed,
+                    color = colors.sosRed,
                     style = MaterialTheme.typography.titleLarge,
                     textAlign = TextAlign.Center
                 )
@@ -586,18 +607,18 @@ fun HomeScreen(
             text = {
                 Column {
                     Text(
-                        "ระบบจะส่งแจ้งเตือนเสียงดังพร้อมพิกัดและระดับแบตเตอรี่ไปหาทุกคนในบ้านทันที",
+                        "ส่งแจ้งเตือนเสียงดังพร้อมพิกัดและระดับแบตเตอรี่ไปหาทุกคนในบ้านทันที",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = BaanColors.TextPrimary
+                        color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
                         value = sosNote,
                         onValueChange = { sosNote = it },
                         placeholder = { Text("บอกสั้นๆ เช่น หกล้ม, ไฟดับ (ไม่บังคับ)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     )
                 }
             },
@@ -608,19 +629,19 @@ fun HomeScreen(
                         sosNote = ""
                         showSosDialog = false
                     },
-                    modifier = Modifier.height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BaanColors.SosRed)
+                    modifier = Modifier.heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed)
                 ) {
-                    Text("ส่ง SOS ทันที", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("ส่ง SOS ทันที", fontWeight = FontWeight.ExtraBold, color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { showSosDialog = false },
-                    modifier = Modifier.height(50.dp)
+                    modifier = Modifier.heightIn(min = 46.dp)
                 ) {
-                    Text("ยกเลิก", fontSize = 16.sp)
+                    Text("ยกเลิก")
                 }
             }
         )
@@ -629,11 +650,18 @@ fun HomeScreen(
     if (showSettings) {
         NetworkSettingsSheet(
             config = config,
+            darkMode = darkMode,
+            members = members,
             peers = peers,
             relays = relays,
             radioHealth = radioHealth,
             updateState = updateState,
             apkServerUrl = apkServerUrl,
+            onToggleDarkMode = onToggleDarkMode,
+            onSetFontPreset = onSetFontPreset,
+            onRemoveMember = onRemoveMember,
+            onClaimAdmin = onClaimAdmin,
+            onRotateFamilyKey = onRotateFamilyKey,
             onSelectDirectChat = { deviceId ->
                 onSelectChannel(deviceId)
                 activeTab = MainTab.CHAT
@@ -691,37 +719,40 @@ private fun UpdateBanner(
     onInstall: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = BaanTheme.colors
     when (state) {
         is UpdateCheckState.Available -> {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BaanColors.NostrBg)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .background(colors.nostrBg)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = BaanColors.NostrBlue)
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = colors.nostrBlue, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "มีเวอร์ชันใหม่ v${state.info.versionName} พร้อมแล้ว",
+                        text = "มีเวอร์ชันใหม่ v${state.info.versionName}",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
-                        color = BaanColors.NostrBlue
+                        color = colors.nostrBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = { onDownload(state.info) },
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BaanColors.NostrBlue),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.nostrBlue),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("อัปเดตเลย", fontWeight = FontWeight.Bold)
+                        Text("อัปเดต", fontWeight = FontWeight.Bold, color = Color.White)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "ปิด", tint = BaanColors.NostrBlue, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "ปิด", tint = colors.nostrBlue, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -731,22 +762,22 @@ private fun UpdateBanner(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BaanColors.NostrBg)
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .background(colors.nostrBg)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "กำลังดาวน์โหลดเวอร์ชัน v${state.info.versionName}... ${state.progressPct}%",
+                    text = "กำลังดาวน์โหลด v${state.info.versionName}... ${state.progressPct}%",
                     style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    color = BaanColors.NostrBlue
+                    color = colors.nostrBlue
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 LinearProgressIndicator(
                     progress = { state.progressPct / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(3.dp)),
-                    color = BaanColors.NostrBlue
+                    color = colors.nostrBlue
                 )
             }
         }
@@ -755,23 +786,27 @@ private fun UpdateBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BaanColors.SafeBg)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .background(colors.safeBg)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "ดาวน์โหลด v${state.info.versionName} เสร็จแล้ว",
+                    text = "โหลด v${state.info.versionName} เสร็จแล้ว",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
-                    color = BaanColors.SafeGreen
+                    color = colors.safeGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Button(
                     onClick = onInstall,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BaanColors.SafeGreen)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.safeGreen),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Text("ติดตั้งตอนนี้", fontWeight = FontWeight.Bold)
+                    Text("ติดตั้ง", fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
         }
@@ -801,6 +836,7 @@ private fun ChatTabContent(
     onOpenSettings: () -> Unit,
     onOpenLocation: (Double, Double, String) -> Unit
 ) {
+    val colors = BaanTheme.colors
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var inputText by remember { mutableStateOf("") }
@@ -820,42 +856,48 @@ private fun ChatTabContent(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Recipient selector strip (Big, friendly 46dp pills)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        // Compact 42dp Recipient Selector Strip (replaces bulky bar + redundant DM banner)
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BaanColors.Surface)
-                .padding(vertical = 10.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .background(colors.surface)
+                .padding(vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 val isSelected = selectedTargetId == null
                 val unread = unreadCounts[BaanLinkViewModel.CHANNEL_GROUP] ?: 0
                 TactileCard(
                     onClick = { onSelectChannel(null) },
-                    containerColor = if (isSelected) BaanColors.TealPrimary else BaanColors.SurfaceMuted,
+                    containerColor = if (isSelected) colors.tealPrimary else colors.surfaceMuted,
                     borderColor = Color.Transparent,
-                    shadowElevation = if (isSelected) 2.dp else 0.dp,
+                    shadowElevation = 0.dp,
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Groups,
                             contentDescription = null,
-                            tint = if (isSelected) Color.White else BaanColors.TextPrimary,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isSelected) Color.White else colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = if (unread > 0) "ทั้งบ้าน ($unread)" else "ทั้งบ้าน",
-                            color = if (isSelected) Color.White else BaanColors.TextPrimary,
+                            color = if (isSelected) Color.White else colors.textPrimary,
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -866,212 +908,229 @@ private fun ChatTabContent(
                 val unread = unreadCounts[member.deviceId] ?: 0
                 TactileCard(
                     onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = if (isSelected) BaanColors.DmPurple else BaanColors.SurfaceMuted,
+                    containerColor = if (isSelected) colors.dmPurple else colors.surfaceMuted,
                     borderColor = Color.Transparent,
-                    shadowElevation = if (isSelected) 2.dp else 0.dp,
+                    shadowElevation = 0.dp,
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MemberAvatar(
                             name = member.nickname,
-                            size = 30.dp,
+                            size = 24.dp,
                             isOnline = member.isNearbyOnline
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (unread > 0) "${member.nickname} ($unread)" else member.nickname,
-                            color = if (isSelected) Color.White else BaanColors.TextPrimary,
+                            color = if (isSelected) Color.White else colors.textPrimary,
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp)
                         )
                     }
                 }
             }
         }
 
-        // Direct message indicator banner
-        if (selectedMember != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BaanColors.DmBg)
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = BaanColors.DmPurple, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "แชทส่วนตัวกับ ${selectedMember.nickname}",
-                        color = BaanColors.DmPurple,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    text = "กลับไปห้องทั้งบ้าน",
-                    color = BaanColors.DmPurple,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelectChannel(null) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.hairline)
+        )
 
-        // Chat message list
-        Box(modifier = Modifier.weight(1f)) {
+        // Maximized Chat Feed Area
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            val bubbleMaxWidth = (maxWidth * 0.82f).coerceAtLeast(220.dp)
+
             if (messages.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .padding(20.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = BaanColors.Surface,
-                        shadowElevation = 2.dp,
-                        border = BorderStroke(1.dp, BaanColors.Hairline)
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.hairline)
                     ) {
                         Column(
-                            modifier = Modifier.padding(24.dp),
+                            modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = if (selectedMember != null) "เริ่มคุยส่วนตัวกับ ${selectedMember.nickname}"
-                                else "ยินดีต้อนรับสู่ \"${config.familyName}\"",
+                                text = if (selectedMember != null) "แชทส่วนตัวกับ ${selectedMember.nickname}"
+                                else "ห้องแชท \"${config.familyName}\"",
                                 style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = if (selectedMember != null)
-                                    "ส่งข้อความ รูปภาพ หรือคลิปเสียงด้านล่างได้เลย\nข้อความนี้จะเห็นเฉพาะคุณกับ ${selectedMember.nickname} เท่านั้น"
+                                    "ส่งข้อความ รูป หรือเสียงด้านล่างได้เลย — เห็นเฉพาะคุณกับ ${selectedMember.nickname}"
                                 else
-                                    "1. กดปุ่ม \"ตั้งค่า\" มุมขวาบน เพื่อเปิด QR ให้คนในบ้านสแกน\n2. ส่งข้อความ รูป หรือคลิปเสียงได้ทั้งตอนมีเน็ตและไม่มีเน็ต\n3. กดแถบ \"วิทยุ ว.2\" ด้านล่าง เพื่อพูดสดเหมือนวิทยุสื่อสาร",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = BaanColors.TextSecondary,
-                                textAlign = if (selectedMember != null) TextAlign.Center else TextAlign.Start
+                                    "กดปุ่ม ⚙️ มุมขวาบนเพื่อเปิด QR เชิญคนในบ้าน หรือพิมพ์ข้อความด้านล่างเพื่อเริ่มคุยได้เลย",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center
                             )
                             if (selectedMember == null) {
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
                                 Button(
                                     onClick = onOpenSettings,
-                                    modifier = Modifier.height(50.dp),
-                                    shape = RoundedCornerShape(14.dp)
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("เปิด QR เชิญคนในบ้าน", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                    Text("เปิด QR เชิญคนในบ้าน", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                 }
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(messages, key = { it.packet.messageId }) { msg ->
-                        ChatMessageBubble(
-                            message = msg,
-                            isDmMode = selectedMember != null,
-                            isPlayingVoice = playingMessageId == msg.packet.messageId,
-                            onPlayVoice = { b64 -> onTogglePlayVoice(msg.packet.messageId, b64) },
-                            onOpenImage = onOpenImage,
-                            onOpenLocation = onOpenLocation
-                        )
+                ReadableContentScale(preset = config.fontScalePreset) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        itemsIndexed(messages, key = { _, m -> m.packet.messageId }) { index, msg ->
+                            val prev = if (index > 0) messages[index - 1] else null
+                            val sameGroupAsPrev = prev != null &&
+                                prev.packet.senderId == msg.packet.senderId &&
+                                prev.packet.type != PacketType.SOS &&
+                                prev.packet.type != PacketType.SAFE &&
+                                msg.packet.type != PacketType.SOS &&
+                                msg.packet.type != PacketType.SAFE &&
+                                (msg.packet.timestampMs - prev.packet.timestampMs) in 0..180_000L
+
+                            if (index > 0) {
+                                Spacer(modifier = Modifier.height(if (sameGroupAsPrev) 3.dp else 9.dp))
+                            }
+
+                            ChatMessageBubble(
+                                message = msg,
+                                maxBubbleWidth = bubbleMaxWidth,
+                                isDmMode = selectedMember != null,
+                                hideSenderHeader = sameGroupAsPrev || selectedMember != null,
+                                showAvatar = !msg.isMine && !sameGroupAsPrev && selectedMember == null,
+                                isPlayingVoice = playingMessageId == msg.packet.messageId,
+                                onPlayVoice = { b64 -> onTogglePlayVoice(msg.packet.messageId, b64) },
+                                onOpenImage = onOpenImage,
+                                onOpenLocation = onOpenLocation
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Clean spacious bottom composer
+        // Compact Spacious Composer Bar (~52dp instead of 78dp!)
         Surface(
-            color = BaanColors.Surface,
-            shadowElevation = 3.dp,
-            border = BorderStroke(1.dp, BaanColors.Hairline),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.hairline),
             modifier = Modifier.fillMaxWidth()
         ) {
             if (isRecordingVoice) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(BaanColors.SosBg)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .background(colors.sosBg)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(
                             modifier = Modifier
-                                .size(12.dp)
-                                .background(BaanColors.SosRed, CircleShape)
+                                .size(10.dp)
+                                .background(colors.sosRed, CircleShape)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "กำลังอัดเสียง 0:%02d".format(recordingSeconds),
-                            color = BaanColors.SosRed,
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+                            text = "อัดเสียง 0:%02d".format(recordingSeconds),
+                            color = colors.sosRed,
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onCancelVoiceRecord, shape = RoundedCornerShape(12.dp)) {
-                            Text("ยกเลิก", fontSize = 15.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onCancelVoiceRecord,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("ยกเลิก")
                         }
                         Button(
                             onClick = onStopVoiceRecord,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BaanColors.SosRed)
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
-                            Text("ส่งเสียง", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("ส่งเสียง", fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
             } else {
-                val accent = if (selectedMember != null) BaanColors.DmPurple else BaanColors.TealPrimary
+                val accent = if (selectedMember != null) colors.dmPurple else colors.tealPrimary
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TactileCard(
                         onClick = { imagePicker.launch("image/*") },
-                        modifier = Modifier.size(50.dp),
-                        containerColor = BaanColors.SurfaceMuted,
+                        modifier = Modifier.size(42.dp),
+                        containerColor = colors.surfaceMuted,
                         shadowElevation = 0.dp,
                         shape = CircleShape
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Image, contentDescription = "แนบรูปภาพ", tint = accent, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Default.Image, contentDescription = "แนบรูปภาพ", tint = accent, modifier = Modifier.size(22.dp))
                         }
                     }
 
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
+                    // Compact custom pill BasicTextField (42dp tall, grows up to 4 lines cleanly)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(colors.surfaceMuted)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(22.dp))
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (inputText.isEmpty()) {
                             Text(
-                                text = if (selectedMember != null) "พิมพ์ถึง ${selectedMember.nickname}..."
+                                text = if (selectedMember != null) "พิมพ์ส่วนตัวถึง ${selectedMember.nickname}..."
                                 else "พิมพ์ข้อความ...",
-                                fontSize = 16.sp
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 3,
-                        shape = RoundedCornerShape(24.dp)
-                    )
+                        }
+                        BasicTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(accent),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     if (inputText.isBlank()) {
                         TactileCard(
@@ -1082,13 +1141,13 @@ private fun ChatTabContent(
                                 if (granted) onStartVoiceRecord()
                                 else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             },
-                            modifier = Modifier.size(52.dp),
+                            modifier = Modifier.size(44.dp),
                             containerColor = accent,
                             borderColor = Color.Transparent,
                             shape = CircleShape
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Mic, contentDescription = "อัดคลิปเสียง", tint = Color.White, modifier = Modifier.size(25.dp))
+                                Icon(Icons.Default.Mic, contentDescription = "อัดคลิปเสียง", tint = Color.White, modifier = Modifier.size(22.dp))
                             }
                         }
                     } else {
@@ -1097,13 +1156,13 @@ private fun ChatTabContent(
                                 onSendText(inputText)
                                 inputText = ""
                             },
-                            modifier = Modifier.size(52.dp),
+                            modifier = Modifier.size(44.dp),
                             containerColor = accent,
                             borderColor = Color.Transparent,
                             shape = CircleShape
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "ส่งข้อความ", tint = Color.White, modifier = Modifier.size(24.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "ส่งข้อความ", tint = Color.White, modifier = Modifier.size(21.dp))
                             }
                         }
                     }
@@ -1129,6 +1188,7 @@ private fun WalkieTalkieTabContent(
     onReleasePtt: () -> Unit,
     onToggleMute: (Boolean) -> Unit
 ) {
+    val colors = BaanTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val activeTalking = isTransmitting || isFallbackRecording
@@ -1142,7 +1202,7 @@ private fun WalkieTalkieTabContent(
         label = "ptt_press_scale"
     )
     val haloScale by animateFloatAsState(
-        targetValue = if (activeTalking) 1.06f + (audioLevel * 0.25f) else 1f,
+        targetValue = if (activeTalking) 1.06f + (audioLevel * 0.24f) else 1f,
         animationSpec = tween(140, easing = EmilMotion.EaseOut),
         label = "ptt_halo"
     )
@@ -1151,43 +1211,37 @@ private fun WalkieTalkieTabContent(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Channel selector
-        Text(
-            text = "เลือกผู้รับเสียงวิทยุ",
-            style = MaterialTheme.typography.labelLarge,
-            color = BaanColors.TextSecondary,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(8.dp))
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 val isSelected = selectedTargetId == null
                 TactileCard(
                     onClick = { onSelectChannel(null) },
-                    containerColor = if (isSelected) BaanColors.RadioAmber else BaanColors.Surface,
+                    containerColor = if (isSelected) colors.radioAmber else colors.surface,
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Groups,
                             contentDescription = null,
-                            tint = if (isSelected) Color.White else BaanColors.TextPrimary,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isSelected) Color.White else colors.textPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             "พูดกับทั้งบ้าน",
-                            color = if (isSelected) Color.White else BaanColors.TextPrimary,
-                            fontWeight = FontWeight.Bold
+                            color = if (isSelected) Color.White else colors.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1196,50 +1250,53 @@ private fun WalkieTalkieTabContent(
                 val isSelected = selectedTargetId == member.deviceId
                 TactileCard(
                     onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = if (isSelected) BaanColors.DmPurple else BaanColors.Surface,
+                    containerColor = if (isSelected) colors.dmPurple else colors.surface,
                     shape = RoundedCornerShape(50)
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MemberAvatar(member.nickname, size = 30.dp, isOnline = member.isNearbyOnline)
-                        Spacer(modifier = Modifier.width(8.dp))
+                        MemberAvatar(member.nickname, size = 26.dp, isOnline = member.isNearbyOnline)
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             member.nickname,
-                            color = if (isSelected) Color.White else BaanColors.TextPrimary,
-                            fontWeight = FontWeight.Bold
+                            color = if (isSelected) Color.White else colors.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp)
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // Readiness pill
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = if (connectedNearbyCount > 0) BaanColors.SafeBg else BaanColors.RadioBg
+            color = if (connectedNearbyCount > 0) colors.safeBg else colors.radioBg,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = if (connectedNearbyCount > 0)
                     "พร้อมพูดสด • เจอคนในบ้านใกล้ตัว $connectedNearbyCount เครื่อง"
                 else
-                    "ยังไม่เจอเครื่องใกล้ตัว • กดพูดแล้วปล่อยจะส่งเป็นคลิปเสียงให้แทน",
-                color = if (connectedNearbyCount > 0) BaanColors.SafeGreen else Color(0xFF92400E),
+                    "ยังไม่เจอเครื่องใกล้ตัว • กดพูดแล้วปล่อยจะส่งเป็นคลิปเสียงแทน",
+                color = if (connectedNearbyCount > 0) colors.safeGreen else colors.radioOnBg,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // GIANT tactile Push-to-Talk button
+        // Overflow-proof Tactile Push-to-Talk Circle
         Box(
-            modifier = Modifier.size(250.dp),
+            modifier = Modifier.size(246.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -1248,9 +1305,9 @@ private fun WalkieTalkieTabContent(
                     .scale(haloScale)
                     .background(
                         color = when {
-                            activeTalking -> BaanColors.SosRed.copy(alpha = 0.22f)
-                            selectedMember != null -> BaanColors.DmPurple.copy(alpha = 0.14f)
-                            else -> BaanColors.RadioAmber.copy(alpha = 0.18f)
+                            activeTalking -> colors.sosRed.copy(alpha = 0.22f)
+                            selectedMember != null -> colors.dmPurple.copy(alpha = 0.16f)
+                            else -> colors.radioAmber.copy(alpha = 0.18f)
                         },
                         shape = CircleShape
                     )
@@ -1258,7 +1315,7 @@ private fun WalkieTalkieTabContent(
 
             Surface(
                 modifier = Modifier
-                    .size(196.dp)
+                    .size(204.dp)
                     .scale(buttonScale)
                     .clip(CircleShape)
                     .pointerInput(selectedTargetId, connectedNearbyCount) {
@@ -1284,14 +1341,16 @@ private fun WalkieTalkieTabContent(
                     },
                 shape = CircleShape,
                 color = when {
-                    activeTalking -> BaanColors.SosRed
-                    selectedMember != null -> BaanColors.DmPurple
-                    else -> BaanColors.RadioAmber
+                    activeTalking -> colors.sosRed
+                    selectedMember != null -> colors.dmPurple
+                    else -> colors.radioAmber
                 },
-                shadowElevation = if (activeTalking) 2.dp else 8.dp
+                shadowElevation = if (activeTalking || colors.isDark) 2.dp else 8.dp
             ) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -1299,93 +1358,96 @@ private fun WalkieTalkieTabContent(
                         imageVector = Icons.Default.Mic,
                         contentDescription = "กดค้างเพื่อพูด",
                         tint = Color.White,
-                        modifier = Modifier.size(60.dp)
+                        modifier = Modifier.size(52.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (activeTalking) "0:%02d".format(elapsedSeconds) else "กดค้างเพื่อพูด",
                         color = Color.White,
                         style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = if (activeTalking) "ปล่อยมือเมื่อพูดจบ"
+                        text = if (activeTalking) "ปล่อยมือเมื่อจบ"
                         else if (selectedMember != null) "ถึง: ${selectedMember.nickname}"
                         else "ช่องรวมทั้งบ้าน",
-                        color = Color.White.copy(alpha = 0.9f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         if (incomingSpeaker != null) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = BaanColors.SafeBg,
-                border = BorderStroke(1.5.dp, BaanColors.SafeGreen),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.safeBg,
+                border = BorderStroke(1.5.dp, colors.safeGreen),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = BaanColors.SafeGreen)
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = colors.safeGreen)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "${incomingSpeaker.senderName} กำลังพูดอยู่...",
-                        color = BaanColors.SafeGreen,
-                        style = MaterialTheme.typography.titleMedium
+                        color = colors.safeGreen,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // Big Speaker Mute / Unmute toggle card
         TactileCard(
             onClick = { onToggleMute(!isMuted) },
             modifier = Modifier.fillMaxWidth(),
-            containerColor = BaanColors.Surface
+            containerColor = colors.surface
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(if (isMuted) BaanColors.SosBg else BaanColors.SafeBg, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = null,
-                            tint = if (isMuted) BaanColors.SosRed else BaanColors.SafeGreen
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = if (isMuted) "ปิดเสียงรับวิทยุอยู่" else "เปิดลำโพงรับเสียงอัตโนมัติ",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = if (isMuted) "แตะเพื่อเปิดรับเสียงพูดจากคนในบ้าน"
-                            else "รับเสียงได้แม้พับแอปหรือปิดหน้าจอ (ประหยัดแบต)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = BaanColors.TextSecondary
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .background(if (isMuted) colors.sosBg else colors.safeBg, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        tint = if (isMuted) colors.sosRed else colors.safeGreen
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isMuted) "ปิดเสียงรับวิทยุอยู่" else "เปิดลำโพงรับเสียงอัตโนมัติ",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = if (isMuted) "แตะเพื่อเปิดรับเสียงพูดจากคนในบ้าน"
+                        else "รับเสียงได้แม้พับแอปหรือปิดหน้าจอ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
                 }
             }
         }
@@ -1394,126 +1456,134 @@ private fun WalkieTalkieTabContent(
 
 @Composable
 private fun EmergencyTabContent(
+    fontPreset: AppFontScalePreset,
     latestSafetyUpdates: List<StoredMessage>,
     onSendSafe: () -> Unit,
     onOpenSosConfirm: () -> Unit,
     onOpenLocation: (Double, Double, String) -> Unit
 ) {
+    val colors = BaanTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // HUGE Safe Check-In Button (92dp tall)
+        // Flexible-height Safe Card (heightIn min = 84dp -> NEVER clips at any font scale!)
         TactileCard(
             onClick = onSendSafe,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(94.dp),
-            containerColor = BaanColors.SafeGreen,
+                .heightIn(min = 84.dp),
+            containerColor = colors.safeGreen,
             borderColor = Color.Transparent,
-            shadowElevation = 4.dp,
-            shape = RoundedCornerShape(20.dp)
+            shadowElevation = 3.dp,
+            shape = RoundedCornerShape(18.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 22.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(48.dp)
                         .background(Color.White.copy(alpha = 0.2f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                 }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column {
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ฉันปลอดภัยดี",
                         color = Color.White,
                         style = MaterialTheme.typography.headlineSmall
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "กด 1 ครั้ง แจ้งพิกัดและแบตให้ทุกคนสบายใจ",
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = Color.White.copy(alpha = 0.92f),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
         }
 
-        // HUGE SOS Button (94dp tall)
+        // Flexible-height SOS Card (heightIn min = 84dp -> NEVER clips!)
         TactileCard(
             onClick = onOpenSosConfirm,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(94.dp),
-            containerColor = BaanColors.SosRed,
+                .heightIn(min = 84.dp),
+            containerColor = colors.sosRed,
             borderColor = Color.Transparent,
-            shadowElevation = 4.dp,
-            shape = RoundedCornerShape(20.dp)
+            shadowElevation = 3.dp,
+            shape = RoundedCornerShape(18.dp)
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 22.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(48.dp)
                         .background(Color.White.copy(alpha = 0.2f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                 }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column {
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "ขอความช่วยเหลือ (SOS)",
                         color = Color.White,
                         style = MaterialTheme.typography.headlineSmall
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "ส่งแจ้งเตือนด่วนพร้อมพิกัดแม้ไม่มีอินเทอร์เน็ต",
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = Color.White.copy(alpha = 0.92f),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Text(
             text = "สถานะล่าสุดของคนในบ้าน",
             style = MaterialTheme.typography.titleMedium,
-            color = BaanColors.TextPrimary
+            color = colors.textPrimary
         )
 
-        if (latestSafetyUpdates.isEmpty()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = BaanColors.Surface,
-                border = BorderStroke(1.dp, BaanColors.Hairline)
-            ) {
-                Text(
-                    text = "ยังไม่มีการแจ้งสถานะ ปลอดภัยดี หรือ SOS\nเมื่อคนในบ้านกดปุ่มด้านบน รายชื่อและพิกัดจะมาแสดงที่นี่ทันที",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = BaanColors.TextSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(22.dp)
-                )
-            }
-        } else {
-            latestSafetyUpdates.forEach { msg ->
-                SafetyCard(message = msg, onOpenLocation = onOpenLocation)
+        ReadableContentScale(preset = fontPreset) {
+            if (latestSafetyUpdates.isEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.hairline)
+                ) {
+                    Text(
+                        text = "ยังไม่มีการแจ้งสถานะ ปลอดภัยดี หรือ SOS\nเมื่อคนในบ้านกดปุ่มด้านบน รายชื่อและพิกัดจะมาแสดงที่นี่",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    latestSafetyUpdates.forEach { msg ->
+                        SafetyCard(message = msg, onOpenLocation = onOpenLocation)
+                    }
+                }
             }
         }
     }
@@ -1524,67 +1594,76 @@ private fun SafetyCard(
     message: StoredMessage,
     onOpenLocation: (Double, Double, String) -> Unit
 ) {
+    val colors = BaanTheme.colors
     val packet = message.packet
     val isSos = packet.type == PacketType.SOS
-    val bg = if (isSos) BaanColors.SosBg else BaanColors.SafeBg
-    val accent = if (isSos) BaanColors.SosRed else BaanColors.SafeGreen
+    val bg = if (isSos) colors.sosBg else colors.safeBg
+    val accent = if (isSos) colors.sosRed else colors.safeGreen
     val timeText = remember(packet.timestampMs) { formatSmartThaiTime(packet.timestampMs) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = bg,
         border = BorderStroke(1.5.dp, accent.copy(alpha = 0.45f))
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MemberAvatar(packet.senderName, size = 36.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    MemberAvatar(packet.senderName, size = 32.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = packet.senderName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = BaanColors.TextPrimary
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isSos) "ขอความช่วยเหลือด่วน (SOS)" else "ปลอดภัยดี",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = if (isSos) "SOS ขอความช่วยเหลือ" else "ปลอดภัยดี",
+                            style = MaterialTheme.typography.labelMedium,
                             color = accent,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = timeText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = BaanColors.TextSecondary
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary
                 )
             }
 
             if (!packet.text.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(packet.text, style = MaterialTheme.typography.bodyLarge, color = BaanColors.TextPrimary)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(packet.text, style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (packet.batteryPct != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.BatteryStd, contentDescription = null, modifier = Modifier.size(18.dp), tint = BaanColors.TextSecondary)
+                            Icon(Icons.Default.BatteryStd, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textSecondary)
                             Text(
                                 text = "${packet.batteryPct}%",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                color = BaanColors.TextSecondary
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary
                             )
                         }
                     }
@@ -1592,10 +1671,11 @@ private fun SafetyCard(
                         OutlinedButton(
                             onClick = { onOpenLocation(packet.lat, packet.lng, packet.senderName) },
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 34.dp)
                         ) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = accent)
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp), tint = accent)
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text("ดูแผนที่", color = accent, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -1609,12 +1689,16 @@ private fun SafetyCard(
 @Composable
 private fun ChatMessageBubble(
     message: StoredMessage,
+    maxBubbleWidth: androidx.compose.ui.unit.Dp,
     isDmMode: Boolean,
+    hideSenderHeader: Boolean,
+    showAvatar: Boolean,
     isPlayingVoice: Boolean,
     onPlayVoice: (String) -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenLocation: (Double, Double, String) -> Unit
 ) {
+    val colors = BaanTheme.colors
     val packet = message.packet
     if (packet.type == PacketType.SOS || packet.type == PacketType.SAFE) {
         SafetyCard(message = message, onOpenLocation = onOpenLocation)
@@ -1628,37 +1712,43 @@ private fun ChatMessageBubble(
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Bottom
     ) {
-        if (!message.isMine) {
-            MemberAvatar(packet.senderName, size = 34.dp)
-            Spacer(modifier = Modifier.width(8.dp))
+        if (!message.isMine && !isDmMode) {
+            if (showAvatar) {
+                MemberAvatar(packet.senderName, size = 28.dp)
+            } else {
+                Spacer(modifier = Modifier.width(28.dp))
+            }
+            Spacer(modifier = Modifier.width(6.dp))
         }
 
-        val myBg = if (isDmMode) BaanColors.DmPurple else BaanColors.TealPrimary
-        val bubbleBg = if (message.isMine) myBg else BaanColors.Surface
-        val textColor = if (message.isMine) Color.White else BaanColors.TextPrimary
-        val subColor = if (message.isMine) Color.White.copy(alpha = 0.82f) else BaanColors.TextSecondary
+        val myBg = if (isDmMode) colors.dmPurple else colors.tealPrimary
+        val bubbleBg = if (message.isMine) myBg else colors.surface
+        val textColor = if (message.isMine) Color.White else colors.textPrimary
+        val subColor = if (message.isMine) Color.White.copy(alpha = 0.80f) else colors.textSecondary
 
         Surface(
-            modifier = Modifier.widthIn(max = 285.dp),
+            modifier = Modifier.widthIn(max = maxBubbleWidth),
             shape = RoundedCornerShape(
-                topStart = 20.dp,
-                topEnd = 20.dp,
-                bottomStart = if (message.isMine) 20.dp else 6.dp,
-                bottomEnd = if (message.isMine) 6.dp else 20.dp
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (message.isMine) 18.dp else 5.dp,
+                bottomEnd = if (message.isMine) 5.dp else 18.dp
             ),
             color = bubbleBg,
-            shadowElevation = if (message.isMine) 1.dp else 2.dp,
-            border = if (message.isMine) null else BorderStroke(1.dp, BaanColors.Hairline)
+            shadowElevation = if (message.isMine || colors.isDark) 0.dp else 1.dp,
+            border = if (message.isMine) null else BorderStroke(1.dp, colors.hairline)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                if (!message.isMine) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                if (!message.isMine && !hideSenderHeader) {
                     Text(
                         text = packet.senderName,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (isDmMode) BaanColors.DmPurple else BaanColors.TealPrimary
+                        color = if (isDmMode) colors.dmPurple else colors.tealPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
 
                 when (packet.type) {
@@ -1672,12 +1762,12 @@ private fun ChatMessageBubble(
                                 contentDescription = "รูปภาพ",
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .height(176.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { packet.mediaBase64?.let(onOpenImage) },
                                 contentScale = ContentScale.Crop
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                         }
                         if (!packet.text.isNullOrBlank()) {
                             Text(packet.text, color = textColor, style = MaterialTheme.typography.bodySmall)
@@ -1688,25 +1778,25 @@ private fun ChatMessageBubble(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (message.isMine) Color.White.copy(alpha = 0.18f)
-                                    else if (isDmMode) BaanColors.DmBg else BaanColors.TealSoft
+                                    else if (isDmMode) colors.dmBg else colors.tealSoft
                                 )
                                 .clickable { packet.mediaBase64?.let(onPlayVoice) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Icon(
                                 imageVector = if (isPlayingVoice) Icons.Default.Stop else Icons.Default.PlayArrow,
                                 contentDescription = "เล่นเสียง",
-                                tint = if (message.isMine) Color.White else if (isDmMode) BaanColors.DmPurple else BaanColors.TealDark,
-                                modifier = Modifier.size(26.dp)
+                                tint = if (message.isMine) Color.White else if (isDmMode) colors.dmPurple else colors.tealDark,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isPlayingVoice) "กำลังเล่นเสียง..." else "ฟังเสียง (${packet.durationSec ?: 1} วิ)",
-                                color = if (message.isMine) Color.White else if (isDmMode) BaanColors.DmPurple else BaanColors.TealDark,
-                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+                                text = if (isPlayingVoice) "กำลังเล่น..." else "ฟังเสียง (${packet.durationSec ?: 1} วิ)",
+                                color = if (message.isMine) Color.White else if (isDmMode) colors.dmPurple else colors.tealDark,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
                             )
                         }
                     }
@@ -1720,10 +1810,9 @@ private fun ChatMessageBubble(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -1731,7 +1820,7 @@ private fun ChatMessageBubble(
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = subColor
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     DeliveryLabel(message.deliverySource, lightOnDark = message.isMine)
                 }
             }
@@ -1741,22 +1830,23 @@ private fun ChatMessageBubble(
 
 @Composable
 private fun DeliveryLabel(source: DeliverySource, lightOnDark: Boolean = false) {
+    val colors = BaanTheme.colors
     val label = when (source) {
         DeliverySource.LOCAL_PENDING -> "รอส่ง"
         DeliverySource.BLE_MESH -> "บลูทูธ"
         DeliverySource.GNC_MESH -> "ใกล้ตัว"
         DeliverySource.NOSTR_RELAY -> "ออนไลน์"
-        DeliverySource.BOTH -> "ส่งครบแล้ว"
+        DeliverySource.BOTH -> "ครบแล้ว"
     }
     val tint = when {
-        lightOnDark -> Color.White.copy(alpha = 0.85f)
-        source == DeliverySource.LOCAL_PENDING -> BaanColors.RadioAmber
-        source == DeliverySource.NOSTR_RELAY -> BaanColors.NostrBlue
-        else -> BaanColors.SafeGreen
+        lightOnDark -> Color.White.copy(alpha = 0.82f)
+        source == DeliverySource.LOCAL_PENDING -> colors.radioAmber
+        source == DeliverySource.NOSTR_RELAY -> colors.nostrBlue
+        else -> colors.safeGreen
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (source == DeliverySource.LOCAL_PENDING) {
-            Icon(Icons.Default.Schedule, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            Icon(Icons.Default.Schedule, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
             Spacer(modifier = Modifier.width(2.dp))
         }
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint, fontWeight = FontWeight.SemiBold)

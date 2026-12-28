@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -22,7 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddHome
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,15 +47,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.baanlink.app.ui.theme.BaanColors
+import com.baanlink.app.ui.theme.BaanTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
+    darkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
     onCreateFamily: (familyName: String, nickname: String) -> Unit,
     onJoinFamily: (inviteUri: String, nickname: String) -> String?
 ) {
+    val colors = BaanTheme.colors
     var nickname by remember { mutableStateOf("") }
     var familyName by remember { mutableStateOf("บ้านของเรา") }
     var manualInviteCode by remember { mutableStateOf("") }
@@ -65,65 +70,75 @@ fun OnboardingScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = BaanColors.Canvas
+        color = colors.canvas
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TactileCard(
+                    onClick = onToggleDarkMode,
+                    modifier = Modifier.size(42.dp),
+                    containerColor = colors.surfaceMuted,
+                    shadowElevation = 0.dp,
+                    shape = CircleShape
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "สลับโหมดมืด/สว่าง",
+                            tint = if (darkMode) colors.radioAmber else colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .background(BaanColors.TealPrimary, CircleShape),
+                    .size(70.dp)
+                    .background(colors.tealPrimary, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Hub,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(36.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = "BaanLink",
-                style = MaterialTheme.typography.headlineLarge,
-                color = BaanColors.TextPrimary
-            )
-            Text(
-                text = "สื่อสารครอบครัว ไร้เน็ตก็ถึง",
-                style = MaterialTheme.typography.titleMedium,
-                color = BaanColors.TealPrimary
-            )
+            Text(text = "BaanLink", style = MaterialTheme.typography.headlineLarge, color = colors.textPrimary)
+            Text(text = "สื่อสารครอบครัว ไร้เน็ตก็ถึง", style = MaterialTheme.typography.titleMedium, color = colors.tealPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "ใช้งานง่ายสำหรับทุกคนในบ้าน ทั้งแชท วิทยุ ว.2 และแจ้งฉุกเฉิน SOS\nทำงานได้ทั้งตอนมีเน็ตและตอนเน็ตล่มทุกระบบ",
                 style = MaterialTheme.typography.bodyMedium,
-                color = BaanColors.TextSecondary,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = BaanColors.Surface,
-                shadowElevation = 2.dp,
-                border = BorderStroke(1.dp, BaanColors.Hairline)
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surface,
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                border = BorderStroke(1.dp, colors.hairline)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "1. ชื่อของคุณในวงครอบครัว",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = BaanColors.TextPrimary
-                    )
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text("1. ชื่อของคุณในวงครอบครัว", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = nickname,
@@ -137,7 +152,7 @@ fun OnboardingScreen(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -149,29 +164,25 @@ fun OnboardingScreen(
                                     nickname = preset
                                     errorMessage = null
                                 },
-                                label = { Text(preset, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                                label = { Text(preset, fontWeight = FontWeight.SemiBold) }
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = BaanColors.Surface,
-                shadowElevation = 2.dp,
-                border = BorderStroke(1.dp, BaanColors.Hairline)
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surface,
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                border = BorderStroke(1.dp, colors.hairline)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "2. เริ่มใช้งานวงครอบครัว",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = BaanColors.TextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text("2. เริ่มใช้งานวงครอบครัว", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Button(
                         onClick = {
@@ -185,17 +196,17 @@ fun OnboardingScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BaanColors.TealPrimary)
+                            .heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.tealPrimary)
                     ) {
-                        Icon(Icons.Default.AddHome, contentDescription = null)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("สร้างวงครอบครัวใหม่", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.AddHome, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("สร้างวงครอบครัวใหม่ (เครื่องหลัก)", fontWeight = FontWeight.Bold, color = Color.White)
                     }
 
                     if (showCreateForm) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = familyName,
                             onValueChange = { familyName = it },
@@ -205,7 +216,7 @@ fun OnboardingScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp)
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = {
                                 val cleanNick = nickname.trim()
@@ -217,14 +228,14 @@ fun OnboardingScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp),
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("ยืนยันสร้างวงและรับ QR", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("ยืนยันสร้างวงและรับ QR", fontWeight = FontWeight.Bold)
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = {
@@ -237,26 +248,18 @@ fun OnboardingScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.5.dp, BaanColors.TealPrimary)
+                            .heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, colors.tealPrimary)
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = BaanColors.TealPrimary)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            "สแกน QR เข้าร่วมวงครอบครัว",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BaanColors.TealPrimary
-                        )
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = colors.tealPrimary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("สแกน QR เข้าร่วมวงครอบครัว", fontWeight = FontWeight.Bold, color = colors.tealPrimary)
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         OutlinedButton(
                             onClick = {
                                 showManualJoin = !showManualJoin
@@ -264,7 +267,7 @@ fun OnboardingScreen(
                             },
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("หรือวางโค้ดเชิญด้วยตัวเอง", style = MaterialTheme.typography.labelLarge)
+                            Text("หรือวางโค้ดเชิญด้วยตัวเอง")
                         }
                     }
 
@@ -293,20 +296,20 @@ fun OnboardingScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp),
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("เข้าร่วมวง", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("เข้าร่วมวง", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
             if (errorMessage != null) {
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = errorMessage!!,
-                    color = BaanColors.SosRed,
+                    color = colors.sosRed,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center

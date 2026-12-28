@@ -78,14 +78,49 @@ class FamilyCryptoAndProtocolTest {
     @Test
     fun inviteUriEncodeAndDecodeThaiFamilyName() {
         val key = FamilyCrypto.generateFamilyKeyBase64()
-        val uri = FamilyCrypto.buildInviteUri("บ้านสุขสันต์", key)
-        val parsed = FamilyCrypto.parseInviteUri(uri)
+        val legacyUri = FamilyCrypto.buildInviteUri("บ้านสุขสันต์", key)
+        val parsedLegacy = FamilyCrypto.parseInviteUri(legacyUri)
 
-        assertNotNull(parsed)
-        assertEquals("บ้านสุขสันต์", parsed!!.familyName)
-        assertEquals(key, parsed.familyKeyBase64)
-        assertEquals(FamilyCrypto.deriveGroupId(key), parsed.groupId)
+        assertNotNull(parsedLegacy)
+        assertEquals("บ้านสุขสันต์", parsedLegacy!!.familyName)
+        assertEquals(key, parsedLegacy.familyKeyBase64)
+        assertEquals(FamilyCrypto.deriveGroupId(key), parsedLegacy.groupId)
+        assertEquals("", parsedLegacy.adminDeviceId)
+
+        val adminUri = FamilyCrypto.buildInviteUri("บ้านสุขสันต์", key, adminDeviceId = "dev-admin-01")
+        val parsedAdmin = FamilyCrypto.parseInviteUri(adminUri)
+
+        assertNotNull(parsedAdmin)
+        assertEquals("บ้านสุขสันต์", parsedAdmin!!.familyName)
+        assertEquals("dev-admin-01", parsedAdmin.adminDeviceId)
         assertNull(FamilyCrypto.parseInviteUri("https://example.com"))
+    }
+
+    @Test
+    fun memberRemovedControlPacketRoundTrip() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val groupId = FamilyCrypto.deriveGroupId(key)
+        val removePkt = FamilyPacket(
+            messageId = "rm-001",
+            groupId = groupId,
+            senderId = "dev-admin-01",
+            senderName = "พ่อ",
+            targetId = "dev-old-phone",
+            targetName = "เครื่องเก่า",
+            type = PacketType.MEMBER_REMOVED,
+            timestampMs = 1735200100000L,
+            ttl = 8
+        )
+
+        val env = FamilyCrypto.encryptPacket(removePkt, key)
+        val dec = FamilyCrypto.decryptPacket(env, key)
+
+        assertNotNull(dec)
+        assertEquals(removePkt, dec)
+        assertEquals(PacketType.MEMBER_REMOVED, dec!!.type)
+        assertFalse(dec.isDirectMessage)
+        assertFalse(dec.type.isHeavyMedia)
+        assertEquals("dev-old-phone", dec.targetId)
     }
 
     @Test
