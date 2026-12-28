@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
@@ -106,6 +107,7 @@ fun NetworkSettingsSheet(
     onToggleDarkMode: () -> Unit,
     onSetFontPreset: (AppFontScalePreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
+    onClearAllMessages: () -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
     onSelectDirectChat: (String) -> Unit,
@@ -137,6 +139,7 @@ fun NetworkSettingsSheet(
     var relaysDraft by remember(config.relays) { mutableStateOf(config.relays.joinToString("\n")) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmRotateKey by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
     var memberPendingRemove by remember { mutableStateOf<FamilyMember?>(null) }
 
     ModalBottomSheet(
@@ -289,11 +292,11 @@ fun NetworkSettingsSheet(
                                     )
                                     val (statusLabel, statusColor) = when (member.onlineStatus) {
                                         com.baanlink.app.model.MemberOnlineStatus.NEARBY ->
-                                            "อยู่ใกล้ตัว (${member.transportLabel ?: "BLE"})" to colors.safeGreen
+                                            "ใกล้ตัว (${member.transportLabel ?: "BLE"})" to colors.safeGreen
                                         com.baanlink.app.model.MemberOnlineStatus.INTERNET ->
                                             "ออนไลน์ผ่านอินเทอร์เน็ต" to colors.nostrBlue
                                         com.baanlink.app.model.MemberOnlineStatus.OFFLINE ->
-                                            "ออฟไลน์ • ล่าสุด ${formatSmartThaiTime(member.lastSeenMs)}" to colors.textSecondary
+                                            "เชื่อมไม่ได้ • ล่าสุด ${formatSmartThaiTime(member.lastSeenMs)}" to colors.offlineText
                                     }
                                     Text(
                                         text = statusLabel,
@@ -329,6 +332,19 @@ fun NetworkSettingsSheet(
 
                 if (config.isAdmin) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+                    OutlinedButton(
+                        onClick = { confirmClearAll = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.sosRed)
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.sosRed, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("ลบข้อความแชททั้งหมดในวง", color = colors.sosRed, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { confirmRotateKey = true },
                         modifier = Modifier
@@ -733,6 +749,30 @@ fun NetworkSettingsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { memberPendingRemove = null }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    // Confirm clear all messages dialog (Host Admin)
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = colors.surface,
+            title = { Text("ลบข้อความแชททั้งหมดในวง?", color = colors.sosRed) },
+            text = {
+                Text("ข้อความ รูปภาพ คลิปเสียง และประวัติ SOS/ปลอดภัยทุกรูปแบบในวงครอบครัวจะถูกลบทั้งหมดทั้งบนเครื่องนี้และส่งคำสั่งลบไปยังเครื่องสมาชิกในวงทั้งหมด (ไม่สามารถกู้คืนได้)")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmClearAll = false
+                        onClearAllMessages()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed)
+                ) { Text("ยืนยันลบทั้งหมด", color = Color.White, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) { Text("ยกเลิก") }
             }
         )
     }

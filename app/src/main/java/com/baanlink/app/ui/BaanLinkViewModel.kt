@@ -176,6 +176,11 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         showBanner("นำ \"${member.nickname}\" ออกจากรายชื่อสมาชิกแล้ว")
     }
 
+    fun clearAllMessagesAsAdmin() {
+        coordinator.clearAllMessagesAsAdmin()
+        showBanner("ลบข้อความทั้งหมดในวงครอบครัวแล้ว")
+    }
+
     fun claimAdminForLegacyGroup() {
         prefs.claimAdminForLegacyGroup()
         showBanner("ตั้งเครื่องนี้เป็นเครื่องหลักเรียบร้อยแล้ว")
@@ -194,6 +199,12 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     fun checkUpdatesManually() {
         viewModelScope.launch {
             updateManager.checkForUpdates(manual = true)
+        }
+    }
+
+    fun checkUpdatesIfDue() {
+        viewModelScope.launch {
+            updateManager.checkForUpdates(manual = false)
         }
     }
 

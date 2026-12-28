@@ -124,6 +124,31 @@ class FamilyCryptoAndProtocolTest {
     }
 
     @Test
+    fun clearChatAdminControlPacketRoundTrip() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val groupId = FamilyCrypto.deriveGroupId(key)
+        val clearPkt = FamilyPacket(
+            messageId = "clr-001",
+            groupId = groupId,
+            senderId = "dev-admin-01",
+            senderName = "พ่อ",
+            type = PacketType.CLEAR_CHAT,
+            text = "เครื่องหลักล้างข้อความทั้งหมดในวงครอบครัว",
+            timestampMs = 1735200200000L,
+            ttl = 7
+        )
+
+        val env = FamilyCrypto.encryptPacket(clearPkt, key)
+        val dec = FamilyCrypto.decryptPacket(env, key)
+
+        assertNotNull(dec)
+        assertEquals(clearPkt, dec)
+        assertEquals(PacketType.CLEAR_CHAT, dec!!.type)
+        assertFalse(dec.isDirectMessage)
+        assertFalse(dec.type.isHeavyMedia)
+    }
+
+    @Test
     fun meshFramesIncludingPingTypedInventoryAndPtt() {
         val hello = MeshFrame.Hello("dev-123", "แม่")
         assertEquals(hello, MeshFrame.fromJson(hello.toJson()))

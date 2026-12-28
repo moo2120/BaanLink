@@ -41,6 +41,8 @@ class MeshWatchdogWorker(
             app.syncCoordinator.ensureMeshHealthy()
             app.familyPrefs.recordServiceHeartbeat()
         }
+        // Quietly check GitHub Releases at most once per 12h (internet-only, zero extra wakeups)
+        app.updateManager.checkForUpdatesInBackgroundAndNotify()
         return Result.success()
     }
 

@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Offline-first SQLite message, family member & revoked-member store (DB v3).
+ * Offline-first SQLite message, family member, revoked-member & clear-chat watermark store (DB v4).
  */
 class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -67,6 +67,15 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_CLEAR_WATERMARKS (
+                group_id TEXT PRIMARY KEY,
+                cutoff_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -95,6 +104,16 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                     group_id TEXT NOT NULL,
                     revoked_at_ms INTEGER NOT NULL,
                     PRIMARY KEY (device_id, group_id)
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 4) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_CLEAR_WATERMARKS (
+                    group_id TEXT PRIMARY KEY,
+                    cutoff_ms INTEGER NOT NULL
                 )
                 """.trimIndent()
             )
@@ -167,7 +186,10 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 return false
             }
 
-            if (!isMine && packet.senderId.isNotBlank() && packet.type != PacketType.MEMBER_REMOVED) {
+            if (!isMine && packet.senderId.isNotBlank() &&
+                packet.type != PacketType.MEMBER_REMOVED &&
+                packet.type != PacketType.CLEAR_CHAT
+            ) {
                 val mcv = ContentValues().apply {
                     put("device_id", packet.senderId)
                     put("group_id", packet.groupId)
@@ -180,6 +202,14 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
             if (packet.type == PacketType.PRESENCE) {
                 return false
+            }
+
+            // Prevent deleted pre-clear messages from ever resurrecting via Nostr/BLE/GNC sync
+            if (packet.type != PacketType.MEMBER_REMOVED && packet.type != PacketType.CLEAR_CHAT) {
+                val cutoffMs = getClearCutoffLocked(packet.groupId)
+                if (cutoffMs > 0L && packet.timestampMs <= cutoffMs) {
+                    return false
+                }
             }
 
             val db = writableDatabase
@@ -343,11 +373,65 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
+    /**
+     * Deletes all chat messages (all types: text, image, voice, Safe, SOS, DM) up to [cutoffMs]
+     * while preserving family members, revoked list, and the CLEAR_CHAT control packet itself
+     * so offline peers receive the clear instruction when they reconnect.
+     */
+    fun clearAllMessagesUpTo(
+        groupId: String,
+        cutoffMs: Long,
+        keepControlMessageId: String? = null
+    ) {
+        synchronized(lock) {
+            val db = writableDatabase
+            val prevCutoff = getClearCutoffLocked(groupId)
+            val effectiveCutoff = maxOf(prevCutoff, cutoffMs)
+            val cv = ContentValues().apply {
+                put("group_id", groupId)
+                put("cutoff_ms", effectiveCutoff)
+            }
+            db.insertWithOnConflict(
+                TABLE_CLEAR_WATERMARKS,
+                null,
+                cv,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            if (keepControlMessageId != null) {
+                db.delete(
+                    TABLE_MESSAGES,
+                    "group_id = ? AND timestamp_ms <= ? AND message_id != ?",
+                    arrayOf(groupId, effectiveCutoff.toString(), keepControlMessageId)
+                )
+            } else {
+                db.delete(
+                    TABLE_MESSAGES,
+                    "group_id = ? AND timestamp_ms <= ?",
+                    arrayOf(groupId, effectiveCutoff.toString())
+                )
+            }
+            _messagesFlow.value = queryMessagesForGroup(groupId)
+        }
+    }
+
+    private fun getClearCutoffLocked(groupId: String): Long {
+        readableDatabase.query(
+            TABLE_CLEAR_WATERMARKS,
+            arrayOf("cutoff_ms"),
+            "group_id = ?",
+            arrayOf(groupId),
+            null, null, null
+        ).use { c ->
+            return if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
     fun clearGroup(groupId: String) {
         synchronized(lock) {
             writableDatabase.delete(TABLE_MESSAGES, "group_id = ?", arrayOf(groupId))
             writableDatabase.delete(TABLE_MEMBERS, "group_id = ?", arrayOf(groupId))
             writableDatabase.delete(TABLE_REVOKED, "group_id = ?", arrayOf(groupId))
+            writableDatabase.delete(TABLE_CLEAR_WATERMARKS, "group_id = ?", arrayOf(groupId))
             _messagesFlow.value = emptyList()
             _membersFlow.value = emptyList()
         }
@@ -365,7 +449,9 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         ).use { c ->
             while (c.moveToNext()) {
                 val msg = parseRow(c) ?: continue
-                if (msg.packet.type != PacketType.MEMBER_REMOVED) {
+                if (msg.packet.type != PacketType.MEMBER_REMOVED &&
+                    msg.packet.type != PacketType.CLEAR_CHAT
+                ) {
                     list.add(msg)
                 }
             }
@@ -431,10 +517,11 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "baanlink_messages.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_MEMBERS = "members"
         private const val TABLE_REVOKED = "revoked_members"
+        private const val TABLE_CLEAR_WATERMARKS = "clear_watermarks"
         private const val SYNC_WINDOW_MS = 72L * 60 * 60 * 1000
     }
 }

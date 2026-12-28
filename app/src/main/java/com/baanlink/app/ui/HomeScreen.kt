@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
@@ -123,6 +125,7 @@ import com.baanlink.app.model.AppUpdateInfo
 import com.baanlink.app.model.DeliverySource
 import com.baanlink.app.model.FamilyConfig
 import com.baanlink.app.model.FamilyMember
+import com.baanlink.app.model.MemberOnlineStatus
 import com.baanlink.app.model.PacketType
 import com.baanlink.app.model.PeerInfo
 import com.baanlink.app.model.RadioHealth
@@ -169,6 +172,7 @@ fun HomeScreen(
     onToggleDarkMode: () -> Unit,
     onSetFontPreset: (AppFontScalePreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
+    onClearAllMessages: () -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -209,6 +213,7 @@ fun HomeScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showOemWizard by remember { mutableStateOf(false) }
     var showSosDialog by remember { mutableStateOf(false) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
     var sosNote by remember { mutableStateOf("") }
     var fullscreenImageBase64 by remember { mutableStateOf<String?>(null) }
 
@@ -225,6 +230,10 @@ fun HomeScreen(
 
     val connectedPeers = peers.count { it.connected }
     val connectedRelays = relays.count { it.connected }
+    val nearbyMemberCount = members.count { it.onlineStatus == MemberOnlineStatus.NEARBY }
+    val onlineMemberCount = members.count { it.onlineStatus == MemberOnlineStatus.INTERNET }
+    val offlineMemberCount = members.count { it.onlineStatus == MemberOnlineStatus.OFFLINE }
+    val displayNearbyCount = if (members.isEmpty() && connectedPeers > 0) connectedPeers else nearbyMemberCount
     val totalChatUnread = unreadCounts.values.sum()
     val hasSettingsAttention =
         updateState is UpdateCheckState.Available ||
@@ -270,31 +279,25 @@ fun HomeScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val (dotColor, humanStatus) = when {
-                            !radioHealth.bluetoothOn && connectedRelays == 0 ->
-                                colors.sosRed to "บลูทูธปิดอยู่ • แตะตั้งค่า"
-                            connectedPeers > 0 && connectedRelays > 0 ->
-                                colors.safeGreen to "ใกล้ตัว $connectedPeers • ออนไลน์"
-                            connectedPeers > 0 ->
-                                colors.safeGreen to "ไร้เน็ต • ใกล้ตัว $connectedPeers เครื่อง"
-                            connectedRelays > 0 ->
-                                colors.nostrBlue to "ออนไลน์ • พร้อมสื่อสาร"
-                            else ->
-                                colors.radioAmber to "กำลังหาคนในบ้านใกล้ตัว..."
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(dotColor, CircleShape)
+                        // Always show explicit numbers for all 3 mutually-exclusive states (sum == total members)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            HeaderStatusCountChip(
+                                dotColor = colors.safeGreen,
+                                textColor = if (displayNearbyCount > 0) colors.safeGreen else colors.textSecondary,
+                                label = "ใกล้ตัว $displayNearbyCount"
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = humanStatus,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            HeaderStatusCountChip(
+                                dotColor = colors.nostrBlue,
+                                textColor = if (onlineMemberCount > 0) colors.nostrBlue else colors.textSecondary,
+                                label = "ออนไลน์ $onlineMemberCount"
+                            )
+                            HeaderStatusCountChip(
+                                dotColor = colors.offlineDot,
+                                textColor = if (offlineMemberCount > 0) colors.offlineText else colors.textSecondary,
+                                label = "เชื่อมไม่ได้ $offlineMemberCount"
                             )
                         }
                     }
@@ -431,6 +434,33 @@ fun HomeScreen(
                         ) {
                             Text("อนุญาต", fontWeight = FontWeight.Bold, color = Color.White)
                         }
+                    }
+                }
+
+                // Bluetooth-off notice (shown without hiding the 3 member status counts above)
+                if (!missingPermissions && !radioHealth.bluetoothOn && connectedRelays == 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.sosBg)
+                            .clickable { showSettings = true }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(colors.sosRed, CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "บลูทูธปิดอยู่และไม่มีเน็ต • กรุณาเปิดบลูทูธเพื่อใช้โหมดไร้เน็ต",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.sosRed,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -595,6 +625,7 @@ fun HomeScreen(
                     onTogglePlayVoice = onTogglePlayVoice,
                     onOpenImage = { fullscreenImageBase64 = it },
                     onOpenSettings = { showSettings = true },
+                    onRequestClearAll = { showClearAllDialog = true },
                     onOpenLocation = { lat, lng, label ->
                         val geoUri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(label)})")
                         try {
@@ -636,6 +667,56 @@ fun HomeScreen(
             }
         }
     }
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(22.dp),
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(colors.sosBg, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = colors.sosRed, modifier = Modifier.size(26.dp))
+                }
+            },
+            title = {
+                Text(
+                    "ลบข้อความทั้งหมดในวง?",
+                    color = colors.sosRed,
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Text(
+                    "ข้อความแชท รูปภาพ คลิปเสียง รวมถึงประวัติปลอดภัยและ SOS ทุกรูปแบบในวงครอบครัวจะถูกลบออกทั้งหมดทั้งบนเครื่องนี้และส่งคำสั่งลบไปยังเครื่องสมาชิกทุกคน (ไม่สามารถกู้คืนได้)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAllDialog = false
+                        onClearAllMessages()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.sosRed)
+                ) {
+                    Text("ยืนยันลบทั้งหมด", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("ยกเลิก")
+                }
+            }
+        )
     }
 
     if (showSosDialog) {
@@ -717,6 +798,7 @@ fun HomeScreen(
             onToggleDarkMode = onToggleDarkMode,
             onSetFontPreset = onSetFontPreset,
             onRemoveMember = onRemoveMember,
+            onClearAllMessages = onClearAllMessages,
             onClaimAdmin = onClaimAdmin,
             onRotateFamilyKey = onRotateFamilyKey,
             onSelectDirectChat = { deviceId ->
@@ -784,6 +866,30 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderStatusCountChip(
+    dotColor: Color,
+    textColor: Color,
+    label: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(dotColor, CircleShape)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = textColor,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -909,6 +1015,7 @@ private fun ChatTabContent(
     onTogglePlayVoice: (String, String) -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onRequestClearAll: () -> Unit,
     onOpenLocation: (Double, Double, String) -> Unit
 ) {
     val colors = BaanTheme.colors
@@ -936,44 +1043,54 @@ private fun ChatTabContent(
             .fillMaxSize()
             .imePadding()
     ) {
-        // Compact 42dp Recipient Selector Strip (replaces bulky bar + redundant DM banner)
+        // Recipient Selector Strip with status-coded member icons + tiny status badge under each name
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.surface)
-                .padding(vertical = 6.dp),
+                .background(colors.glassBar)
+                .padding(vertical = 7.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             item {
                 val isSelected = selectedTargetId == null
                 val unread = unreadCounts[BaanLinkViewModel.CHANNEL_GROUP] ?: 0
                 TactileCard(
                     onClick = { onSelectChannel(null) },
-                    containerColor = if (isSelected) colors.tealPrimary else colors.surfaceMuted,
-                    borderColor = Color.Transparent,
+                    containerColor = if (isSelected) colors.tealPrimary else colors.surface,
+                    borderColor = if (isSelected) Color.Transparent else colors.hairline,
                     shadowElevation = 0.dp,
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Groups,
                             contentDescription = null,
                             tint = if (isSelected) Color.White else colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (unread > 0) "ทั้งบ้าน ($unread)" else "ทั้งบ้าน",
-                            color = if (isSelected) Color.White else colors.textPrimary,
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column {
+                            Text(
+                                text = if (unread > 0) "ทั้งบ้าน ($unread)" else "ทั้งบ้าน",
+                                color = if (isSelected) Color.White else colors.textPrimary,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "ห้องรวม",
+                                color = if (isSelected) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -981,33 +1098,93 @@ private fun ChatTabContent(
             items(members, key = { it.deviceId }) { member ->
                 val isSelected = selectedTargetId == member.deviceId
                 val unread = unreadCounts[member.deviceId] ?: 0
+                val statusLabel = memberStatusShortLabel(member.onlineStatus)
+                val statusColor = when (member.onlineStatus) {
+                    MemberOnlineStatus.NEARBY -> colors.safeGreen
+                    MemberOnlineStatus.INTERNET -> colors.nostrBlue
+                    MemberOnlineStatus.OFFLINE -> colors.offlineText
+                }
+                val chipBg = when {
+                    isSelected -> colors.dmPurple
+                    member.onlineStatus == MemberOnlineStatus.OFFLINE -> colors.offlineBg
+                    else -> colors.surface
+                }
+                val chipBorder = when {
+                    isSelected -> Color.Transparent
+                    member.onlineStatus == MemberOnlineStatus.NEARBY -> colors.safeGreen.copy(alpha = 0.35f)
+                    member.onlineStatus == MemberOnlineStatus.INTERNET -> colors.nostrBlue.copy(alpha = 0.35f)
+                    else -> colors.offlineDot.copy(alpha = 0.30f)
+                }
                 TactileCard(
                     onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = if (isSelected) colors.dmPurple else colors.surfaceMuted,
-                    borderColor = Color.Transparent,
+                    containerColor = chipBg,
+                    borderColor = chipBorder,
                     shadowElevation = 0.dp,
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                        modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MemberAvatar(
                             name = member.nickname,
-                            size = 24.dp,
+                            size = 30.dp,
                             onlineStatus = member.onlineStatus
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (unread > 0) "${member.nickname} ($unread)" else member.nickname,
-                            color = if (isSelected) Color.White else colors.textPrimary,
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 110.dp)
-                        )
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Column {
+                            Text(
+                                text = if (unread > 0) "${member.nickname} ($unread)" else member.nickname,
+                                color = if (isSelected) Color.White else colors.textPrimary,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 110.dp)
+                            )
+                            Text(
+                                text = statusLabel,
+                                color = if (isSelected) Color.White.copy(alpha = 0.90f) else statusColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (config.isAdmin && messages.isNotEmpty()) {
+                item {
+                    TactileCard(
+                        onClick = onRequestClearAll,
+                        containerColor = colors.sosBg,
+                        borderColor = colors.sosRed.copy(alpha = 0.25f),
+                        shadowElevation = 0.dp,
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = "ลบข้อความทั้งหมด",
+                                tint = colors.sosRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "ล้างแชท",
+                                color = colors.sosRed,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -1326,25 +1503,54 @@ private fun WalkieTalkieTabContent(
             }
             items(members, key = { it.deviceId }) { member ->
                 val isSelected = selectedTargetId == member.deviceId
+                val statusLabel = memberStatusShortLabel(member.onlineStatus)
+                val statusColor = when (member.onlineStatus) {
+                    MemberOnlineStatus.NEARBY -> colors.safeGreen
+                    MemberOnlineStatus.INTERNET -> colors.nostrBlue
+                    MemberOnlineStatus.OFFLINE -> colors.offlineText
+                }
+                val chipBg = when {
+                    isSelected -> colors.dmPurple
+                    member.onlineStatus == MemberOnlineStatus.OFFLINE -> colors.offlineBg
+                    else -> colors.surface
+                }
+                val chipBorder = when {
+                    isSelected -> Color.Transparent
+                    member.onlineStatus == MemberOnlineStatus.NEARBY -> colors.safeGreen.copy(alpha = 0.35f)
+                    member.onlineStatus == MemberOnlineStatus.INTERNET -> colors.nostrBlue.copy(alpha = 0.35f)
+                    else -> colors.offlineDot.copy(alpha = 0.30f)
+                }
                 TactileCard(
                     onClick = { onSelectChannel(member.deviceId) },
-                    containerColor = if (isSelected) colors.dmPurple else colors.surface,
-                    shape = RoundedCornerShape(50)
+                    containerColor = chipBg,
+                    borderColor = chipBorder,
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                        modifier = Modifier.padding(start = 7.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MemberAvatar(member.nickname, size = 26.dp, onlineStatus = member.onlineStatus)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            member.nickname,
-                            color = if (isSelected) Color.White else colors.textPrimary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 110.dp)
-                        )
+                        MemberAvatar(member.nickname, size = 30.dp, onlineStatus = member.onlineStatus)
+                        Spacer(modifier = Modifier.width(7.dp))
+                        Column {
+                            Text(
+                                member.nickname,
+                                color = if (isSelected) Color.White else colors.textPrimary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 110.dp)
+                            )
+                            Text(
+                                text = statusLabel,
+                                color = if (isSelected) Color.White.copy(alpha = 0.90f) else statusColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }

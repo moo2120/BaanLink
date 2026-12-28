@@ -366,6 +366,53 @@ class SyncCoordinator(
         }
     }
 
+    /**
+     * Host Admin action: wipes ALL chat messages of every type (text, image, voice, Safe, SOS, DM)
+     * locally and broadcasts an encrypted CLEAR_CHAT control packet across BLE, GNC, and Nostr
+     * so all family members' phones clear old messages too without resurrecting on sync.
+     */
+    fun clearAllMessagesAsAdmin() {
+        val cfg = prefs.currentConfig ?: return
+        if (!cfg.isAdmin) return
+        scope.launch {
+            val cutoffMs = System.currentTimeMillis()
+            val packet = FamilyPacket(
+                messageId = UUID.randomUUID().toString(),
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                type = PacketType.CLEAR_CHAT,
+                text = "เครื่องหลักล้างข้อความทั้งหมดในวงครอบครัว",
+                timestampMs = cutoffMs,
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            db.clearAllMessagesUpTo(
+                groupId = cfg.groupId,
+                cutoffMs = cutoffMs,
+                keepControlMessageId = packet.messageId
+            )
+
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, cfg.groupId)
+        }
+    }
+
     fun startLiveWalkieTalkie(targetId: String? = null): Boolean {
         val cfg = prefs.currentConfig ?: return false
         bleMesh.boostConnectionPriorityTemporarily()
@@ -434,7 +481,9 @@ class SyncCoordinator(
                         .filter { !db.hasMessage(it.messageId) }
                         .filter { item ->
                             if (inForeground) true
-                            else item.type == PacketType.SOS || item.type == PacketType.MEMBER_REMOVED
+                            else item.type == PacketType.SOS ||
+                                item.type == PacketType.MEMBER_REMOVED ||
+                                item.type == PacketType.CLEAR_CHAT
                         }
                         .map { it.messageId }
                     if (missing.isNotEmpty()) {
@@ -564,6 +613,26 @@ class SyncCoordinator(
             }
         }
 
+        // Handle signed Admin clear-all-messages command
+        if (packet.type == PacketType.CLEAR_CHAT) {
+            val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
+            if (!authorized) return
+            val isNewClear = db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = packet.senderId == cfg.deviceId,
+                syncedGnc = fromGncEndpoint != null,
+                syncedBle = fromBlePeer != null,
+                syncedNostr = fromGncEndpoint == null && fromBlePeer == null
+            )
+            db.clearAllMessagesUpTo(
+                groupId = cfg.groupId,
+                cutoffMs = packet.timestampMs,
+                keepControlMessageId = packet.messageId
+            )
+            if (!isNewClear) return
+        }
+
         if (packet.senderId != cfg.deviceId && db.isMemberRevoked(cfg.groupId, packet.senderId)) {
             return
         }
@@ -577,7 +646,7 @@ class SyncCoordinator(
             recordNostrPresence(packet.senderId, packet.timestampMs)
         }
 
-        val isNew = if (packet.type == PacketType.MEMBER_REMOVED) {
+        val isNew = if (packet.type == PacketType.MEMBER_REMOVED || packet.type == PacketType.CLEAR_CHAT) {
             true
         } else {
             db.upsertMessage(

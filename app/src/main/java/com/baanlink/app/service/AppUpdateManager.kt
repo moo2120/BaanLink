@@ -1,12 +1,19 @@
 package com.baanlink.app.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import com.baanlink.app.BuildConfig
+import com.baanlink.app.MainActivity
 import com.baanlink.app.model.AppUpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +60,18 @@ class AppUpdateManager(private val context: Context) {
             return@withContext
         }
 
+        if (!hasInternetConnection()) {
+            if (manual) {
+                _state.value = UpdateCheckState.Error("ไม่มีอินเทอร์เน็ตสำหรับตรวจหาเวอร์ชันใหม่")
+            }
+            return@withContext
+        }
+
+        // Don't interrupt an active download or already-downloaded ready-to-install state on passive checks
+        if (!manual && (_state.value is UpdateCheckState.Downloading || _state.value is UpdateCheckState.ReadyToInstall)) {
+            return@withContext
+        }
+
         if (manual) _state.value = UpdateCheckState.Checking
 
         try {
@@ -83,6 +102,90 @@ class AppUpdateManager(private val context: Context) {
             if (manual) {
                 _state.value = UpdateCheckState.Error("ไม่มีอินเทอร์เน็ตสำหรับตรวจหาเวอร์ชันใหม่")
             }
+        }
+    }
+
+    /**
+     * Piggybacks on MeshWatchdogWorker (at most once every 12h when internet is available):
+     * posts at most ONE quiet, dismissible notification per new release tag for always-active phones.
+     */
+    suspend fun checkForUpdatesInBackgroundAndNotify() = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val lastBgCheck = prefs.getLong(KEY_LAST_BG_CHECK_MS, 0L)
+        if (now - lastBgCheck < BACKGROUND_NOTIFY_INTERVAL_MS) return@withContext
+        if (!hasInternetConnection()) return@withContext
+
+        try {
+            val req = Request.Builder()
+                .url(RELEASES_API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "BaanLink-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext
+                val body = resp.body?.string().orEmpty()
+                prefs.edit()
+                    .putLong(KEY_LAST_BG_CHECK_MS, now)
+                    .putLong(KEY_LAST_CHECK_MS, now)
+                    .apply()
+                val latest = parseLatestApkRelease(body) ?: return@withContext
+                if (!isNewerVersion(latest.versionName, BuildConfig.VERSION_NAME)) return@withContext
+
+                if (_state.value !is UpdateCheckState.Downloading && _state.value !is UpdateCheckState.ReadyToInstall) {
+                    _state.value = UpdateCheckState.Available(latest)
+                }
+                val lastNotified = prefs.getString(KEY_LAST_NOTIFIED_TAG, null)
+                if (lastNotified != latest.tagName) {
+                    prefs.edit().putString(KEY_LAST_NOTIFIED_TAG, latest.tagName).apply()
+                    showQuietUpdateNotification(latest)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasInternetConnection(): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun showQuietUpdateNotification(info: AppUpdateInfo) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                CHANNEL_UPDATE,
+                "แจ้งเตือนอัปเดต BaanLink",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "แจ้งเตือนแบบเงียบเมื่อมี BaanLink เวอร์ชันใหม่พร้อมติดตั้ง"
+            }
+            nm.createNotificationChannel(channel)
+
+            val openIntent = PendingIntent.getActivity(
+                context,
+                UPDATE_NOTIF_ID,
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_UPDATE)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("มี BaanLink เวอร์ชันใหม่ v${info.versionName}")
+                .setContentText("แตะเพื่อเปิดแอปและกดอัปเดต (ไม่บังคับ)")
+                .setAutoCancel(true)
+                .setSilent(true)
+                .setContentIntent(openIntent)
+                .build()
+            nm.notify(UPDATE_NOTIF_ID, notif)
+        } catch (_: Exception) {
         }
     }
 
@@ -173,7 +276,12 @@ class AppUpdateManager(private val context: Context) {
         private const val RELEASES_API_URL =
             "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=10"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
-        private const val AUTO_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000 // 6 hours
+        private const val KEY_LAST_BG_CHECK_MS = "last_bg_check_ms"
+        private const val KEY_LAST_NOTIFIED_TAG = "last_notified_tag"
+        private const val AUTO_CHECK_INTERVAL_MS = 60L * 60 * 1000 // 1 hour on app resume
+        private const val BACKGROUND_NOTIFY_INTERVAL_MS = 12L * 60 * 60 * 1000 // 12 hours quiet bg notify
+        private const val CHANNEL_UPDATE = "baanlink_app_update"
+        private const val UPDATE_NOTIF_ID = 3099
 
         /**
          * Parses GitHub /releases JSON array and returns the newest non-draft release

@@ -9,6 +9,7 @@ enum class PacketType(val priority: Int) {
     SOS(0),
     SAFE(1),
     MEMBER_REMOVED(1),
+    CLEAR_CHAT(1),
     TEXT(2),
     VOICE(3),
     IMAGE(4),
@@ -113,7 +114,9 @@ data class FamilyPacket(
     val ttl: Int = DEFAULT_TTL
 ) {
     val isDirectMessage: Boolean
-        get() = !targetId.isNullOrBlank() && type != PacketType.MEMBER_REMOVED
+        get() = !targetId.isNullOrBlank() &&
+            type != PacketType.MEMBER_REMOVED &&
+            type != PacketType.CLEAR_CHAT
 
     fun toJson(): String {
         val obj = JSONObject()

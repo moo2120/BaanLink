@@ -32,11 +32,20 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val viewModel: BaanLinkViewModel by viewModels()
+    private var pendingInstallAfterPermission = false
 
     override fun onResume() {
         super.onResume()
         if (viewModel.config.value != null && !hasMissingRuntimePermissions()) {
             viewModel.ensureMeshHealthy()
+        }
+        viewModel.checkUpdatesIfDue()
+        if (pendingInstallAfterPermission && viewModel.updateManager.canInstallApks()) {
+            pendingInstallAfterPermission = false
+            val ready = viewModel.updateState.value as? UpdateCheckState.ReadyToInstall
+            if (ready != null) {
+                triggerApkInstall(ready.apkFile)
+            }
         }
     }
 
@@ -151,6 +160,7 @@ class MainActivity : ComponentActivity() {
                         onToggleDarkMode = viewModel::toggleDarkMode,
                         onSetFontPreset = viewModel::setFontScalePreset,
                         onRemoveMember = viewModel::removeMemberAsAdmin,
+                        onClearAllMessages = viewModel::clearAllMessagesAsAdmin,
                         onClaimAdmin = viewModel::claimAdminForLegacyGroup,
                         onRotateFamilyKey = viewModel::rotateFamilyKeyAsAdmin,
                         onRequestPermissions = {
@@ -217,12 +227,14 @@ class MainActivity : ComponentActivity() {
     private fun triggerApkInstall(apkFile: File) {
         val um = viewModel.updateManager
         if (!um.canInstallApks()) {
+            pendingInstallAfterPermission = true
             try {
                 startActivity(um.buildInstallPermissionIntent())
             } catch (_: Exception) {
             }
             return
         }
+        pendingInstallAfterPermission = false
         try {
             startActivity(um.buildInstallApkIntent(apkFile))
         } catch (_: Exception) {

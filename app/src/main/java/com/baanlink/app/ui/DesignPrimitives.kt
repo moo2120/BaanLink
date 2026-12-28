@@ -170,19 +170,27 @@ fun MemberAvatar(
     onlineStatus: MemberOnlineStatus? = null
 ) {
     val colors = BaanTheme.colors
-    val palette = listOf(
-        Color(0xFF0A7E74),
-        Color(0xFF1D4ED8),
-        Color(0xFF6D28D9),
-        Color(0xFFB45309),
-        Color(0xFFBE185D),
-        Color(0xFF15803D)
-    )
-    val bg = palette[(name.hashCode() and 0x7FFFFFFF) % palette.size]
     val initial = name.trim().firstOrNull()?.uppercase() ?: "ส"
-    val dotSize = (size.value * 0.34f).coerceIn(8f, 11f).dp
+    val dotSize = (size.value * 0.36f).coerceIn(9f, 12f).dp
     val effectiveStatus = onlineStatus ?: isOnline?.let {
         if (it) MemberOnlineStatus.NEARBY else MemberOnlineStatus.OFFLINE
+    }
+
+    // Status-coded icon fill so seniors immediately see connected (Green/Blue) vs disconnected (Muted Slate)
+    val bg = when (effectiveStatus) {
+        MemberOnlineStatus.NEARBY -> colors.safeGreen
+        MemberOnlineStatus.INTERNET -> colors.nostrBlue
+        MemberOnlineStatus.OFFLINE -> colors.offlineIcon
+        null -> {
+            val palette = listOf(
+                Color(0xFF1E7068),
+                Color(0xFF2864C7),
+                Color(0xFF6B53B5),
+                Color(0xFFB46916),
+                Color(0xFF1E8758)
+            )
+            palette[(name.hashCode() and 0x7FFFFFFF) % palette.size]
+        }
     }
 
     Box(modifier = Modifier.size(size)) {
@@ -204,7 +212,7 @@ fun MemberAvatar(
             val dotColor = when (effectiveStatus) {
                 MemberOnlineStatus.NEARBY -> colors.safeGreen
                 MemberOnlineStatus.INTERNET -> colors.nostrBlue
-                MemberOnlineStatus.OFFLINE -> Color(0xFF9CA3AF)
+                MemberOnlineStatus.OFFLINE -> colors.offlineDot
             }
             Box(
                 modifier = Modifier
@@ -216,6 +224,12 @@ fun MemberAvatar(
             )
         }
     }
+}
+
+fun memberStatusShortLabel(status: MemberOnlineStatus): String = when (status) {
+    MemberOnlineStatus.NEARBY -> "ใกล้ตัว"
+    MemberOnlineStatus.INTERNET -> "ออนไลน์"
+    MemberOnlineStatus.OFFLINE -> "เชื่อมไม่ได้"
 }
 
 fun formatSmartThaiTime(timestampMs: Long): String {
