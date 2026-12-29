@@ -21,28 +21,41 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChildCare
+import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.DirectionsBoat
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Elderly
 import androidx.compose.material.icons.filled.ElderlyWoman
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Face3
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalCafe
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Park
+import androidx.compose.material.icons.filled.PedalBike
 import androidx.compose.material.icons.filled.Pets
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TwoWheeler
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.ui.graphics.SolidColor
@@ -208,32 +221,53 @@ data class MemberIconOption(
     val icon: ImageVector?
 )
 
+/**
+ * 36 diverse personal avatar icons with Thai labels (empty key "" defaults to initial letter
+ * automatically if the user has never chosen an icon, so it is intentionally omitted from the picker list).
+ */
 val MEMBER_ICON_OPTIONS: List<MemberIconOption> = listOf(
-    MemberIconOption("", "ตัวอักษรย่อ", null),
-    MemberIconOption("FACE", "ใบหน้า", Icons.Default.Face),
-    MemberIconOption("FACE3", "ผู้หญิง", Icons.Default.Face3),
-    MemberIconOption("ELDERLY", "คุณตา", Icons.Default.Elderly),
-    MemberIconOption("ELDERLY_WOMAN", "คุณยาย", Icons.Default.ElderlyWoman),
-    MemberIconOption("CHILD", "เด็ก", Icons.Default.ChildCare),
-    MemberIconOption("HOME", "บ้าน", Icons.Default.Home),
+    MemberIconOption("FACE", "ใบหน้าชาย", Icons.Default.Face),
+    MemberIconOption("FACE3", "ใบหน้าหญิง", Icons.Default.Face3),
+    MemberIconOption("ELDERLY", "คุณตา / คุณปู่", Icons.Default.Elderly),
+    MemberIconOption("ELDERLY_WOMAN", "คุณยาย / คุณย่า", Icons.Default.ElderlyWoman),
+    MemberIconOption("CHILD", "เด็ก / ลูกหลาน", Icons.Default.ChildCare),
+    MemberIconOption("HOME", "บ้าน / เจ้าบ้าน", Icons.Default.Home),
     MemberIconOption("FAVORITE", "หัวใจ", Icons.Default.Favorite),
     MemberIconOption("STAR", "ดาว", Icons.Default.Star),
+    MemberIconOption("DIAMOND", "เพชร", Icons.Default.Diamond),
     MemberIconOption("PETS", "สัตว์เลี้ยง", Icons.Default.Pets),
     MemberIconOption("FLORIST", "ดอกไม้", Icons.Default.LocalFlorist),
-    MemberIconOption("SPA", "ธรรมชาติ", Icons.Default.Spa),
-    MemberIconOption("SHIELD", "ผู้ดูแล", Icons.Default.Shield),
+    MemberIconOption("SPA", "ดอกบัว / สบายใจ", Icons.Default.Spa),
+    MemberIconOption("PARK", "ต้นไม้ / ธรรมชาติ", Icons.Default.Park),
+    MemberIconOption("SHIELD", "ผู้ดูแล / ปกป้อง", Icons.Default.Shield),
+    MemberIconOption("MEDICAL", "สุขภาพ / พยาบาล", Icons.Default.MedicalServices),
     MemberIconOption("CAR", "รถยนต์", Icons.Default.DirectionsCar),
     MemberIconOption("BIKE", "มอเตอร์ไซค์", Icons.Default.TwoWheeler),
-    MemberIconOption("FLIGHT", "เดินทาง", Icons.Default.Flight),
-    MemberIconOption("MEDICAL", "สุขภาพ", Icons.Default.MedicalServices),
-    MemberIconOption("SUNNY", "ตะวัน", Icons.Default.WbSunny),
+    MemberIconOption("PEDAL_BIKE", "จักรยาน", Icons.Default.PedalBike),
+    MemberIconOption("FLIGHT", "เครื่องบิน / เดินทาง", Icons.Default.Flight),
+    MemberIconOption("BOAT", "เรือ / ท่องเที่ยว", Icons.Default.DirectionsBoat),
+    MemberIconOption("SUNNY", "พระอาทิตย์", Icons.Default.WbSunny),
     MemberIconOption("MOON", "พระจันทร์", Icons.Default.NightsStay),
+    MemberIconOption("WATER", "หยดน้ำ / ทะเล", Icons.Default.WaterDrop),
+    MemberIconOption("FIRE", "เปลวไฟ / พลัง", Icons.Default.LocalFireDepartment),
+    MemberIconOption("BOLT", "สายฟ้า", Icons.Default.Bolt),
     MemberIconOption("MUSIC", "ดนตรี", Icons.Default.MusicNote),
-    MemberIconOption("SPORTS", "กีฬา", Icons.Default.SportsSoccer),
-    MemberIconOption("CAFE", "กาแฟ", Icons.Default.LocalCafe),
-    MemberIconOption("CAMERA", "กล้อง", Icons.Default.CameraAlt),
-    MemberIconOption("WORK", "ทำงาน", Icons.Default.Work)
+    MemberIconOption("HEADPHONES", "หูฟัง / ฟังเพลง", Icons.Default.Headphones),
+    MemberIconOption("SPORTS", "ฟุตบอล / กีฬา", Icons.Default.SportsSoccer),
+    MemberIconOption("FITNESS", "ออกกำลังกาย", Icons.Default.FitnessCenter),
+    MemberIconOption("CAFE", "กาแฟ / เครื่องดื่ม", Icons.Default.LocalCafe),
+    MemberIconOption("RESTAURANT", "อาหาร / ทำครัว", Icons.Default.Restaurant),
+    MemberIconOption("CAKE", "เค้ก / ขนมหวาน", Icons.Default.Cake),
+    MemberIconOption("CAMERA", "ถ่ายภาพ", Icons.Default.CameraAlt),
+    MemberIconOption("BOOK", "หนังสือ / การเรียน", Icons.Default.MenuBook),
+    MemberIconOption("WORK", "ทำงาน / ธุรกิจ", Icons.Default.Work),
+    MemberIconOption("BUILD", "ช่าง / ซ่อมบำรุง", Icons.Default.Build)
 )
+
+fun resolveMemberIconOption(iconKey: String?): MemberIconOption? {
+    if (iconKey.isNullOrBlank()) return null
+    return MEMBER_ICON_OPTIONS.firstOrNull { it.key.equals(iconKey.trim(), ignoreCase = true) }
+}
 
 /**
  * Custom crisp 24dp Material-style Walkie-Talkie icon (antenna + transceiver body + screen + speaker grille).

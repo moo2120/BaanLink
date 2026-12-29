@@ -59,8 +59,11 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Groups
@@ -264,7 +267,7 @@ fun HomeScreen(
                     .background(colors.glassBar)
                     .statusBarsPadding()
             ) {
-                // Compact 1-row Top Bar (~52dp) with Dark/Light shortcut + Settings
+                // Ultra-compact 1-row Top Bar: Family Name + inline online status icons on the SAME line!
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -272,37 +275,42 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { showSettings = true }
+                            .clickable { showSettings = true },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = config.familyName,
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        // Always show explicit numbers for all 3 mutually-exclusive states (sum == total members)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            HeaderStatusCountChip(
-                                dotColor = colors.safeGreen,
-                                textColor = if (displayNearbyCount > 0) colors.safeGreen else colors.textSecondary,
-                                label = "ใกล้ตัว $displayNearbyCount"
+                            HeaderStatusIconCount(
+                                icon = Icons.Default.BluetoothConnected,
+                                contentDescription = "ใกล้ตัว",
+                                tint = if (displayNearbyCount > 0) colors.safeGreen else colors.textTertiary,
+                                count = displayNearbyCount
                             )
-                            HeaderStatusCountChip(
-                                dotColor = colors.nostrBlue,
-                                textColor = if (onlineMemberCount > 0) colors.nostrBlue else colors.textSecondary,
-                                label = "ออนไลน์ $onlineMemberCount"
+                            HeaderStatusIconCount(
+                                icon = Icons.Default.Cloud,
+                                contentDescription = "ออนไลน์",
+                                tint = if (onlineMemberCount > 0) colors.nostrBlue else colors.textTertiary,
+                                count = onlineMemberCount
                             )
-                            HeaderStatusCountChip(
-                                dotColor = colors.offlineDot,
-                                textColor = if (offlineMemberCount > 0) colors.offlineText else colors.textSecondary,
-                                label = "เชื่อมไม่ได้ $offlineMemberCount"
+                            HeaderStatusIconCount(
+                                icon = Icons.Default.CloudOff,
+                                contentDescription = "เชื่อมไม่ได้",
+                                tint = if (offlineMemberCount > 0) colors.offlineText else colors.textTertiary,
+                                count = offlineMemberCount
                             )
                         }
                     }
@@ -880,23 +888,25 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HeaderStatusCountChip(
-    dotColor: Color,
-    textColor: Color,
-    label: String
+private fun HeaderStatusIconCount(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    count: Int
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .background(dotColor, CircleShape)
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(14.dp)
         )
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(2.dp))
         Text(
-            text = label,
+            text = "$count",
             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-            color = textColor,
-            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            fontWeight = FontWeight.Bold,
             maxLines = 1,
             softWrap = false
         )

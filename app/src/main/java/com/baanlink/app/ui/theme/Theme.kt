@@ -33,43 +33,34 @@ object EmilMotion {
  * Bundled OFL Thai + Latin font families so typography looks 100% consistent and senior-legible
  * across Samsung, HONOR, Xiaomi, OPPO, Vivo, and Pixel — completely offline.
  */
-val BaanFontFamily = FontFamily(
-    Font(R.font.ibm_plex_sans_thai_regular, FontWeight.Normal),
-    Font(R.font.ibm_plex_sans_thai_medium, FontWeight.Medium),
-    Font(R.font.ibm_plex_sans_thai_semibold, FontWeight.SemiBold),
-    Font(R.font.ibm_plex_sans_thai_bold, FontWeight.Bold),
-    Font(R.font.ibm_plex_sans_thai_bold, FontWeight.ExtraBold)
+private fun twoWeightFamily(regularRes: Int, boldRes: Int): FontFamily = FontFamily(
+    Font(regularRes, FontWeight.Normal),
+    Font(regularRes, FontWeight.Medium),
+    Font(boldRes, FontWeight.SemiBold),
+    Font(boldRes, FontWeight.Bold),
+    Font(boldRes, FontWeight.ExtraBold)
 )
 
-val PromptFontFamily = FontFamily(
-    Font(R.font.prompt_regular, FontWeight.Normal),
-    Font(R.font.prompt_medium, FontWeight.Medium),
-    Font(R.font.prompt_semibold, FontWeight.SemiBold),
-    Font(R.font.prompt_bold, FontWeight.Bold),
-    Font(R.font.prompt_bold, FontWeight.ExtraBold)
-)
-
-val NotoSansThaiFontFamily = FontFamily(
-    Font(R.font.noto_sans_thai_regular, FontWeight.Normal),
-    Font(R.font.noto_sans_thai_medium, FontWeight.Medium),
-    Font(R.font.noto_sans_thai_semibold, FontWeight.SemiBold),
-    Font(R.font.noto_sans_thai_bold, FontWeight.Bold),
-    Font(R.font.noto_sans_thai_bold, FontWeight.ExtraBold)
-)
-
-val SarabunFontFamily = FontFamily(
-    Font(R.font.sarabun_regular, FontWeight.Normal),
-    Font(R.font.sarabun_medium, FontWeight.Medium),
-    Font(R.font.sarabun_semibold, FontWeight.SemiBold),
-    Font(R.font.sarabun_bold, FontWeight.Bold),
-    Font(R.font.sarabun_bold, FontWeight.ExtraBold)
-)
+val SarabunFontFamily = twoWeightFamily(R.font.sarabun_regular, R.font.sarabun_bold)
+val NotoSansThaiFontFamily = twoWeightFamily(R.font.noto_sans_thai_regular, R.font.noto_sans_thai_bold)
+val MaliFontFamily = twoWeightFamily(R.font.mali_regular, R.font.mali_bold)
+val KohoFontFamily = twoWeightFamily(R.font.koho_regular, R.font.koho_bold)
+val MaitreeFontFamily = twoWeightFamily(R.font.maitree_regular, R.font.maitree_bold)
+val ItimFontFamily = twoWeightFamily(R.font.itim_regular, R.font.itim_regular)
+val KanitFontFamily = twoWeightFamily(R.font.kanit_regular, R.font.kanit_bold)
+val BaiJamjureeFontFamily = twoWeightFamily(R.font.bai_jamjuree_regular, R.font.bai_jamjuree_bold)
+val K2dFontFamily = twoWeightFamily(R.font.k2d_regular, R.font.k2d_bold)
 
 fun resolveBaanFontFamily(preset: AppFontFamilyPreset): FontFamily = when (preset) {
-    AppFontFamilyPreset.IBM_PLEX -> BaanFontFamily
-    AppFontFamilyPreset.PROMPT -> PromptFontFamily
-    AppFontFamilyPreset.NOTO_SANS_THAI -> NotoSansThaiFontFamily
     AppFontFamilyPreset.SARABUN -> SarabunFontFamily
+    AppFontFamilyPreset.NOTO_SANS_THAI -> NotoSansThaiFontFamily
+    AppFontFamilyPreset.MALI -> MaliFontFamily
+    AppFontFamilyPreset.KOHO -> KohoFontFamily
+    AppFontFamilyPreset.MAITREE -> MaitreeFontFamily
+    AppFontFamilyPreset.ITIM -> ItimFontFamily
+    AppFontFamilyPreset.KANIT -> KanitFontFamily
+    AppFontFamilyPreset.BAI_JAMJUREE -> BaiJamjureeFontFamily
+    AppFontFamilyPreset.K2D -> K2dFontFamily
 }
 
 @Immutable
@@ -315,7 +306,7 @@ fun ReadableContentScale(
 fun BaanLinkTheme(
     darkTheme: Boolean = false,
     fontPreset: AppFontScalePreset = AppFontScalePreset.NORMAL,
-    fontFamilyPreset: AppFontFamilyPreset = AppFontFamilyPreset.IBM_PLEX,
+    fontFamilyPreset: AppFontFamilyPreset = AppFontFamilyPreset.SARABUN,
     content: @Composable () -> Unit
 ) {
     val palette = if (darkTheme) DarkBaanPalette else LightBaanPalette

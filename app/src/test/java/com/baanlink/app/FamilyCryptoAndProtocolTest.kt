@@ -225,10 +225,18 @@ class FamilyCryptoAndProtocolTest {
         assertEquals("คุณแม่", decAdminRename.targetName)
         assertFalse(decAdminRename.isDirectMessage)
 
-        assertEquals(4, com.baanlink.app.model.AppFontFamilyPreset.entries.size)
+        assertEquals(9, com.baanlink.app.model.AppFontFamilyPreset.entries.size)
         assertEquals(
             com.baanlink.app.model.AppFontFamilyPreset.SARABUN,
-            com.baanlink.app.model.AppFontFamilyPreset.fromName("SARABUN")
+            com.baanlink.app.model.AppFontFamilyPreset.fromName(null)
+        )
+        assertEquals(
+            com.baanlink.app.model.AppFontFamilyPreset.BAI_JAMJUREE,
+            com.baanlink.app.model.AppFontFamilyPreset.fromName("BAI_JAMJUREE")
+        )
+        assertEquals(
+            com.baanlink.app.model.AppFontFamilyPreset.K2D,
+            com.baanlink.app.model.AppFontFamilyPreset.fromName("K2D")
         )
     }
 

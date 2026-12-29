@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.QrCode2
@@ -177,6 +178,8 @@ fun NetworkSettingsSheet(
     var confirmClearAll by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showRenameSelfDialog by remember { mutableStateOf(false) }
+    var showIconPickerDialog by remember { mutableStateOf(false) }
+    var showFontPickerDialog by remember { mutableStateOf(false) }
     var selfNameDraft by remember(config.nickname) { mutableStateOf(config.nickname) }
     var memberPendingRename by remember { mutableStateOf<FamilyMember?>(null) }
     var memberRenameDraft by remember { mutableStateOf("") }
@@ -203,91 +206,97 @@ fun NetworkSettingsSheet(
                 .padding(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Clean Header: Avatar + Family Name + Compact Status Icon Counts + Self Rename (no version truncation / no reconnect button)
+            // Ultra-compact Header: Group Name + inline member/online status icons on the SAME single row!
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MemberAvatar(
                     name = config.nickname,
-                    size = 44.dp,
+                    size = 42.dp,
                     iconKey = config.avatarIcon
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = config.familyName,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (config.isAdmin) {
-                            IconButton(
-                                onClick = {
-                                    familyNameDraft = config.familyName
-                                    showRenameDialog = true
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Edit,
-                                    contentDescription = "เปลี่ยนชื่อกลุ่ม",
-                                    tint = colors.tealPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = config.familyName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (config.isAdmin) {
+                                IconButton(
+                                    onClick = {
+                                        familyNameDraft = config.familyName
+                                        showRenameDialog = true
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "เปลี่ยนชื่อกลุ่ม",
+                                        tint = colors.tealPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                    // Compact member & connection summary using standard icons + counts
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Groups, contentDescription = "สมาชิกทั้งหมด", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "$totalMembersCount",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.textSecondary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.BluetoothConnected, contentDescription = "ใกล้ตัว", tint = colors.safeGreen, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "$nearbyCount",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.safeGreen,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Cloud, contentDescription = "ออนไลน์", tint = colors.nostrBlue, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "$onlineCount",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.nostrBlue,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CloudOff, contentDescription = "เชื่อมไม่ได้", tint = colors.offlineText, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "$offlineCount",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.offlineText,
-                                fontWeight = FontWeight.Bold
-                            )
+                        // Inline status icons + counts right on the SAME line as the group name
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Groups, contentDescription = "สมาชิกทั้งหมด", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = "$totalMembersCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.textSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.BluetoothConnected, contentDescription = "ใกล้ตัว", tint = colors.safeGreen, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(1.dp))
+                                Text(
+                                    text = "$nearbyCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.safeGreen,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Cloud, contentDescription = "ออนไลน์", tint = colors.nostrBlue, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = "$onlineCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.nostrBlue,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CloudOff, contentDescription = "เชื่อมไม่ได้", tint = colors.offlineText, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = "$offlineCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.offlineText,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                     // Self nickname + role + rename shortcut
@@ -318,53 +327,67 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 0. Personal Avatar Icon Picker (compact icon-only tiles, 24 diverse icons, zero Thai captions!)
+            // 0. Personal Avatar Icon + Dark Mode + Font Family (all ultra-clean 1-row controls & popup dropdowns!)
             SettingsCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Face, contentDescription = null, tint = colors.tealPrimary)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("ไอคอนประจำตัว", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                val currentIconOption = remember(config.avatarIcon) {
+                    resolveMemberIconOption(config.avatarIcon)
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showIconPickerDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    MEMBER_ICON_OPTIONS.forEach { option ->
-                        val selected = config.avatarIcon.equals(option.key, ignoreCase = true)
-                        TactileCard(
-                            onClick = { onUpdateMyIcon(option.key) },
-                            modifier = Modifier.size(42.dp),
-                            containerColor = if (selected) colors.tealSoft else colors.surfaceMuted,
-                            borderColor = if (selected) colors.tealPrimary else Color.Transparent,
-                            borderWidth = if (selected) 1.5.dp else 1.dp,
-                            shadowElevation = 0.dp,
-                            shape = RoundedCornerShape(13.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (option.icon != null) {
-                                    Icon(
-                                        imageVector = option.icon,
-                                        contentDescription = option.label,
-                                        tint = if (selected) colors.tealPrimary else colors.textPrimary,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = config.nickname.trim().firstOrNull()?.uppercase() ?: "ส",
-                                        color = if (selected) colors.tealPrimary else colors.textPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                }
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Face, contentDescription = null, tint = colors.tealPrimary)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("ไอคอนประจำตัว", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceMuted)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        if (currentIconOption?.icon != null) {
+                            Icon(
+                                imageVector = currentIconOption.icon,
+                                contentDescription = currentIconOption.label,
+                                tint = colors.tealPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = currentIconOption.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = "ค่าเริ่มต้น (${config.nickname.trim().firstOrNull()?.uppercase() ?: "ส"})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1
+                            )
                         }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "เลือกไอคอน",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
-            }
 
-            // 1. Display: Dark Mode (clean 1-line toggle) + Font Family Picker (4 bundled Thai fonts)
-            SettingsCard {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -384,27 +407,41 @@ fun NetworkSettingsSheet(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.FontDownload, contentDescription = null, tint = colors.tealPrimary)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("รูปแบบฟอนต์", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Font Family Popup Dropdown ("รูปแบบตัวอักษร")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showFontPickerDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    AppFontFamilyPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = config.fontFamilyPreset == preset,
-                            onClick = { onSetFontFamily(preset) },
-                            label = {
-                                Text(
-                                    text = preset.label,
-                                    fontFamily = resolveBaanFontFamily(preset),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.FontDownload, contentDescription = null, tint = colors.tealPrimary)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("รูปแบบตัวอักษร", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surfaceMuted)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = config.fontFamilyPreset.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = resolveBaanFontFamily(config.fontFamilyPreset),
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "เลือกรูปแบบตัวอักษร",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -578,7 +615,7 @@ fun NetworkSettingsSheet(
                     ) {
                         Icon(Icons.Default.Key, contentDescription = null, tint = colors.radioAmber, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("รีเซ็ตคีย์วงใหม่ (กรณีมือถือหาย)", color = colors.radioAmber, fontWeight = FontWeight.SemiBold)
+                        Text("รีเซ็ตคีย์วงใหม่", color = colors.radioAmber, fontWeight = FontWeight.SemiBold)
                     }
                 } else if (config.adminDeviceId.isNotBlank()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
@@ -887,12 +924,12 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 7. Offline Self-APK Share
+            // 7. Offline Self-APK Share (both buttons left-aligned & identical green accent styling)
             SettingsCard {
                 Text("แชร์ไฟล์ติดตั้ง APK แบบไร้เน็ต", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             val intent = ApkShareHelper.createShareIntent(context)
                             if (intent != null) {
@@ -903,26 +940,51 @@ fun NetworkSettingsSheet(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(12.dp)
+                            .heightIn(min = 46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.tealPrimary,
+                            contentColor = Color.White
+                        )
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("ส่งไฟล์ผ่าน บลูทูธ/ควิกแชร์")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("ส่งไฟล์ผ่าน BT", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Icon(Icons.Default.Bluetooth, contentDescription = "Bluetooth", modifier = Modifier.size(16.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("/ Quick Share", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     Button(
                         onClick = onToggleApkHttpServer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp),
+                            .heightIn(min = 46.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (apkServerUrl != null) colors.sosRed else colors.tealPrimary
+                            containerColor = if (apkServerUrl != null) colors.sosRed else colors.tealPrimary,
+                            contentColor = Color.White
                         )
                     ) {
-                        Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (apkServerUrl != null) "ปิดโหลดผ่าน ไวไฟไดเร็ก" else "โหลดผ่าน ไวไฟไดเร็ก", color = Color.White)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (apkServerUrl != null) "ปิดโหลดผ่าน Wi-Fi Direct" else "โหลดผ่าน Wi-Fi Direct",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
                 if (apkServerUrl != null) {
@@ -1056,14 +1118,36 @@ fun NetworkSettingsSheet(
         )
     }
 
-    // Confirm rotate family key dialog
+    // Detailed explanation & confirmation dialog for rotating family secret key
     if (confirmRotateKey) {
         AlertDialog(
             onDismissRequest = { confirmRotateKey = false },
             containerColor = colors.surface,
-            title = { Text("รีเซ็ตคีย์วงครอบครัวใหม่?") },
+            title = { Text("รีเซ็ตคีย์วงใหม่?", color = colors.radioAmber) },
             text = {
-                Text("ระบบจะสร้างรหัสเข้ารหัสใหม่ทั้งหมด เครื่องที่หายหรือถูกนำออกจะไม่สามารถถอดรหัสข้อความใหม่ได้อีก โดยสมาชิกที่เหลือต้องสแกน QR ใหม่จากเครื่องหลักนี้")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "ปุ่มนี้ใช้เมื่อมือถือของคนในบ้านสูญหาย ถูกขโมย หรือต้องการตัดสิทธิ์เครื่องเก่าออกอย่างถาวร โดยมีผลดังนี้:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "• สร้างรหัสเข้ารหัสวงครอบครัว (AES-256) และรหัสกู้คืนเจ้าบ้านชุดใหม่ทั้งหมด",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "• เครื่องที่หายหรือถูกนำออกจะไม่สามารถถอดรหัสหรือส่งข้อความใหม่เข้ามาในวงได้อีก",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "• ประวัติแชทเดิมในเครื่องนี้จะถูกล้างออก และสมาชิกที่เหลือต้องสแกน QR วงใหม่จากเครื่องเจ้าบ้านนี้",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1072,10 +1156,150 @@ fun NetworkSettingsSheet(
                         onRotateFamilyKey()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.radioAmber)
-                ) { Text("ยืนยันสร้างคีย์ใหม่", color = Color.White) }
+                ) { Text("ยืนยันรีเซ็ตคีย์วงใหม่", color = Color.White, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRotateKey = false }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    // Popup Dropdown Dialog: 36 Personal Avatar Icons with Thai labels (no initial letter in list)
+    if (showIconPickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showIconPickerDialog = false },
+            containerColor = colors.surface,
+            title = { Text("เลือกไอคอนประจำตัว", color = colors.textPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MEMBER_ICON_OPTIONS.forEach { option ->
+                        val selected = config.avatarIcon.equals(option.key, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colors.tealSoft else Color.Transparent)
+                                .clickable {
+                                    onUpdateMyIcon(option.key)
+                                    showIconPickerDialog = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) colors.tealPrimary else colors.surfaceMuted),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    option.icon?.let { vec ->
+                                        Icon(
+                                            imageVector = vec,
+                                            contentDescription = option.label,
+                                            tint = if (selected) Color.White else colors.textPrimary,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (selected) colors.tealPrimary else colors.textPrimary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "เลือกอยู่",
+                                    tint = colors.tealPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIconPickerDialog = false }) { Text("ปิด") }
+            }
+        )
+    }
+
+    // Popup Dropdown Dialog: 9 Bundled Thai Fonts (2 clean lines per font: small font name + "รูปแบบตัวอักษร" live preview)
+    if (showFontPickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showFontPickerDialog = false },
+            containerColor = colors.surface,
+            title = { Text("เลือกรูปแบบตัวอักษร", color = colors.textPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppFontFamilyPreset.entries.forEach { preset ->
+                        val selected = config.fontFamilyPreset == preset
+                        val fontFamily = resolveBaanFontFamily(preset)
+                        val titleLabel = if (preset == AppFontFamilyPreset.SARABUN) {
+                            "${preset.label} (ค่าเริ่มต้น)"
+                        } else {
+                            preset.label
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colors.tealSoft else Color.Transparent)
+                                .clickable {
+                                    onSetFontFamily(preset)
+                                    showFontPickerDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = titleLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colors.tealPrimary else colors.textTertiary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                                Text(
+                                    text = "รูปแบบตัวอักษร",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = fontFamily,
+                                    color = if (selected) colors.tealPrimary else colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "เลือกอยู่",
+                                    tint = colors.tealPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFontPickerDialog = false }) { Text("ปิด") }
             }
         )
     }
