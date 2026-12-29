@@ -123,7 +123,13 @@ class BleDirectMeshManager(
     private var usingSoftwareScanFallback = false
 
     @Volatile
-    private var isBackgroundMode = false
+    private var batchingUnsupportedFallback = false
+
+    @Volatile
+    private var usingBatchScan = false
+
+    @Volatile
+    private var isBackgroundMode = true
 
     @Volatile
     private var isBtAudioCoexMode = false
@@ -189,13 +195,16 @@ class BleDirectMeshManager(
     val connectedPeerIds: List<String>
         get() = peerMap.values.filter { it.connected }.map { it.endpointId }
 
-    fun start(config: FamilyConfig) {
+    fun start(config: FamilyConfig, startInBackground: Boolean = isBackgroundMode) {
         stop()
         activeConfig = config
         running = true
+        isBackgroundMode = startInBackground
         advErrorCode = null
         advCompactFallback = false
         usingSoftwareScanFallback = false
+        batchingUnsupportedFallback = false
+        usingBatchScan = false
         scanHitsCount.set(0)
         registerBluetoothReceiver()
         stackStartJob?.cancel()
@@ -930,10 +939,24 @@ class BleDirectMeshManager(
             ScanSettings.MATCH_MODE_AGGRESSIVE
         }
 
+        val batchingSupported = try {
+            bt.isOffloadedScanBatchingSupported
+        } catch (_: Exception) {
+            false
+        }
+        val reportDelayMs = computeScanReportDelayMs(
+            isBackgroundMode = isBackgroundMode,
+            useSoftwareFallback = useSoftwareFallback,
+            offloadedBatchingSupported = batchingSupported,
+            batchingUnsupportedFallback = batchingUnsupportedFallback
+        )
+        usingBatchScan = reportDelayMs > 0L
+
         val settings = ScanSettings.Builder()
             .setScanMode(scanMode)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
             .setMatchMode(matchMode)
+            .setReportDelay(reportDelayMs)
             .build()
 
         try {
@@ -1014,6 +1037,21 @@ class BleDirectMeshManager(
     private val scanCallback = object : ScanCallback() {
         override fun onScanFailed(errorCode: Int) {
             isScanning = false
+            val wasBatching = usingBatchScan
+            usingBatchScan = false
+            if (wasBatching && errorCode == SCAN_FAILED_FEATURE_UNSUPPORTED) {
+                batchingUnsupportedFallback = true
+                Log.w(TAG, "BLE offloaded scan batching unsupported; falling back to reportDelay=0")
+                val cfg = activeConfig ?: return
+                scope.launch(Dispatchers.IO) {
+                    delay(1_000L)
+                    val bt = adapter
+                    if (running && bt != null && bt.isEnabled && !isScanning) {
+                        restartScanSafely(cfg, bt, useSoftwareFallback = usingSoftwareScanFallback && !isBackgroundMode)
+                    }
+                }
+                return
+            }
             _status.value = "BLE สแกนสะดุด (code $errorCode) กำลังลองใหม่..."
             Log.w(TAG, "BLE onScanFailed: $errorCode")
             val cfg = activeConfig ?: return
@@ -1026,7 +1064,27 @@ class BleDirectMeshManager(
             }
         }
 
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            if (results.isEmpty() || !running) return
+            // Deduplicate batch hits by BLE address (keep strongest RSSI per device) to minimize CPU work
+            val bestByAddr = LinkedHashMap<String, ScanResult>(results.size)
+            for (r in results) {
+                val addr = r.device?.address ?: continue
+                val prev = bestByAddr[addr]
+                if (prev == null || r.rssi > prev.rssi) {
+                    bestByAddr[addr] = r
+                }
+            }
+            for (result in bestByAddr.values) {
+                handleScanResult(result)
+            }
+        }
+
         override fun onScanResult(callbackType: Int, result: ScanResult) {
+            handleScanResult(result)
+        }
+
+        private fun handleScanResult(result: ScanResult) {
             val cfg = activeConfig ?: return
             if (!running) return
             val record = result.scanRecord ?: return
@@ -1693,12 +1751,34 @@ class BleDirectMeshManager(
         private const val ACTIVE_LINK_FRESH_MS = 95_000L
         private const val ZOMBIE_TIMEOUT_MS = 210_000L
         private const val PTT_STALE_DROP_MS = 1_500L
+        const val BACKGROUND_SCAN_REPORT_DELAY_MS = 10_000L
 
         private val CHAR_RX_UUID: UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
         private val CHAR_TX_UUID: UUID = UUID.fromString("0000b102-0000-1000-8000-00805f9b34fb")
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         fun computeDeviceTag(deviceId: String): Int = deviceId.hashCode() and 0xFFFF
+
+        /**
+         * Uses 10s hardware scan batching ONLY in background when offloaded batching is supported
+         * (cuts UART/SoC wakeup interrupts ~10x while keeping CALLBACK_TYPE_ALL_MATCHES safe against
+         * 15-minute RPA disconnect traps).
+         */
+        fun computeScanReportDelayMs(
+            isBackgroundMode: Boolean,
+            useSoftwareFallback: Boolean,
+            offloadedBatchingSupported: Boolean,
+            batchingUnsupportedFallback: Boolean
+        ): Long = if (
+            isBackgroundMode &&
+            !useSoftwareFallback &&
+            offloadedBatchingSupported &&
+            !batchingUnsupportedFallback
+        ) {
+            BACKGROUND_SCAN_REPORT_DELAY_MS
+        } else {
+            0L
+        }
 
         /**
          * Builds a compact 4-byte manufacturer beacon payload:

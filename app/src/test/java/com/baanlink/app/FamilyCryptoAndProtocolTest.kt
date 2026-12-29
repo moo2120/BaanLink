@@ -470,6 +470,52 @@ class FamilyCryptoAndProtocolTest {
     }
 
     @Test
+    fun bleBackgroundBatchingAndNotificationRelayCollapseWorkSafely() {
+        assertEquals(
+            com.baanlink.app.transport.BleDirectMeshManager.BACKGROUND_SCAN_REPORT_DELAY_MS,
+            com.baanlink.app.transport.BleDirectMeshManager.computeScanReportDelayMs(
+                isBackgroundMode = true,
+                useSoftwareFallback = false,
+                offloadedBatchingSupported = true,
+                batchingUnsupportedFallback = false
+            )
+        )
+        // Foreground, unsupported hardware, or fallback must always stay instant (0ms)
+        assertEquals(
+            0L,
+            com.baanlink.app.transport.BleDirectMeshManager.computeScanReportDelayMs(
+                isBackgroundMode = false,
+                useSoftwareFallback = false,
+                offloadedBatchingSupported = true,
+                batchingUnsupportedFallback = false
+            )
+        )
+        assertEquals(
+            0L,
+            com.baanlink.app.transport.BleDirectMeshManager.computeScanReportDelayMs(
+                isBackgroundMode = true,
+                useSoftwareFallback = false,
+                offloadedBatchingSupported = false,
+                batchingUnsupportedFallback = false
+            )
+        )
+        assertEquals(
+            0L,
+            com.baanlink.app.transport.BleDirectMeshManager.computeScanReportDelayMs(
+                isBackgroundMode = true,
+                useSoftwareFallback = false,
+                offloadedBatchingSupported = true,
+                batchingUnsupportedFallback = true
+            )
+        )
+        // Background notification collapses 3 -> 2 -> 1 to 1 so relay jitter never wakes NotificationManager
+        assertEquals(1, com.baanlink.app.service.MeshForegroundService.effectiveNotificationRelayCount(3, true))
+        assertEquals(1, com.baanlink.app.service.MeshForegroundService.effectiveNotificationRelayCount(1, true))
+        assertEquals(0, com.baanlink.app.service.MeshForegroundService.effectiveNotificationRelayCount(0, true))
+        assertEquals(2, com.baanlink.app.service.MeshForegroundService.effectiveNotificationRelayCount(2, false))
+    }
+
+    @Test
     fun memberDualLayerOnlineStatusPrioritizesNearbyOverInternet() {
         val nearby = com.baanlink.app.model.FamilyMember("d1", "พ่อ", 1000L, isNearbyOnline = true, isInternetOnline = true)
         assertEquals(com.baanlink.app.model.MemberOnlineStatus.NEARBY, nearby.onlineStatus)

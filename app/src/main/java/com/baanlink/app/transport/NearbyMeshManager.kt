@@ -88,14 +88,21 @@ class NearbyMeshManager(
     val connectedEndpointIds: List<String>
         get() = peersMap.values.filter { it.connected }.map { it.endpointId }
 
-    fun start(config: FamilyConfig) {
+    val hasActiveTransfer: Boolean
+        get() = pendingStreams.isNotEmpty()
+
+    fun start(config: FamilyConfig, startPaused: Boolean = false) {
         stop()
         activeConfig = config
         running = true
-        pausedForBackground = false
+        pausedForBackground = startPaused
         _meshActive.value = true
         registerRadioReceiver()
-        activateRadios(config)
+        if (startPaused) {
+            _status.value = "พัก GNC เพื่อประหยัดแบต (ใช้ BLE เฝ้าแทน)"
+        } else {
+            activateRadios(config)
+        }
     }
 
     fun stop() {
@@ -114,17 +121,20 @@ class NearbyMeshManager(
     }
 
     /**
-     * Pauses GNC scanning/advertising in background so Pure BLE handles low-power standby alone.
+     * Pauses GNC scanning/advertising AND disconnects existing Wi-Fi Direct/LAN endpoints in background
+     * so GMS releases its Wi-Fi Multicast Lock cleanly while Pure BLE + Nostr handle standby.
      */
     fun pauseForBackground() {
         if (!running || pausedForBackground) return
         pausedForBackground = true
         loopJob?.cancel()
         loopJob = null
-        try {
-            client.stopDiscovery()
-            client.stopAdvertising()
-        } catch (_: Exception) {
+        stopNearbyInternal()
+        if (peersMap.isNotEmpty() || pendingStreams.isNotEmpty() || inFlightDials.isNotEmpty()) {
+            peersMap.clear()
+            pendingStreams.clear()
+            inFlightDials.clear()
+            emitPeers()
         }
         _status.value = "พัก GNC เพื่อประหยัดแบต (ใช้ BLE เฝ้าแทน)"
     }

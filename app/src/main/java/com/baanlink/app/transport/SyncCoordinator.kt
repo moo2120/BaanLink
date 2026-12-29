@@ -79,10 +79,13 @@ class SyncCoordinator(
     private val _selfRemovedEvents = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val selfRemovedEvents: SharedFlow<String> = _selfRemovedEvents.asSharedFlow()
 
-    private val _isAppInForeground = MutableStateFlow(true)
+    // Start as false (Background) so OS-initiated cold restarts (START_STICKY / Watchdog / Boot)
+    // NEVER leak Foreground GNC Wi-Fi Multicast Lock or BLE BALANCED power overnight.
+    // BaanLinkApp.onActivityStarted flips this to true immediately whenever the user opens the UI.
+    private val _isAppInForeground = MutableStateFlow(false)
     val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
-    private val _isBackgroundPowerMode = MutableStateFlow(false)
+    private val _isBackgroundPowerMode = MutableStateFlow(true)
     val isBackgroundPowerMode: StateFlow<Boolean> = _isBackgroundPowerMode.asStateFlow()
 
     private val _nostrLastSeenByDevice = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -226,13 +229,24 @@ class SyncCoordinator(
     private var startedGroupId: String? = null
 
     fun setAppInForeground(inForeground: Boolean) {
+        val changed = _isAppInForeground.value != inForeground
         _isAppInForeground.value = inForeground
-        val cfg = prefs.currentConfig ?: return
         if (inForeground) {
             backgroundPauseJob?.cancel()
             backgroundPauseJob = null
             _isBackgroundPowerMode.value = false
             bleMesh.setBackgroundMode(false)
+        } else {
+            _isBackgroundPowerMode.value = true
+            bleMesh.setBackgroundMode(true)
+        }
+
+        val cfg = prefs.currentConfig ?: return
+        if (changed && startedGroupId != null) {
+            startNostrPresenceLoop()
+        }
+
+        if (inForeground) {
             bleMesh.ensureHealthy()
             nearbyMesh.resumeForForeground()
             nostrClient.ensureConnected()
@@ -252,13 +266,15 @@ class SyncCoordinator(
                 }
             }
         } else {
-            // Switch BLE to hardware-filtered LOW_POWER + PendingIntent wake immediately
-            bleMesh.setBackgroundMode(true)
-            _isBackgroundPowerMode.value = true
-            // Grace period 60s before pausing GNC so ongoing foreground image transfer can finish
+            // Grace period 60s before disconnecting GNC so ongoing foreground image transfer can finish
             backgroundPauseJob?.cancel()
             backgroundPauseJob = scope.launch {
                 delay(60_000L)
+                var extraWaitMs = 0L
+                while (!_isAppInForeground.value && nearbyMesh.hasActiveTransfer && extraWaitMs < 15_000L) {
+                    delay(2_000L)
+                    extraWaitMs += 2_000L
+                }
                 if (!_isAppInForeground.value) {
                     nearbyMesh.pauseForBackground()
                 }
@@ -327,13 +343,12 @@ class SyncCoordinator(
         val btAudioActive = btAudioCoex.refresh()
         nearbyMesh.setBluetoothAudioCoexMode(btAudioActive)
         bleMesh.setBluetoothAudioCoexMode(btAudioActive)
-        bleMesh.start(cfg)
-        nearbyMesh.start(cfg)
+        val startInBg = !_isAppInForeground.value
+        _isBackgroundPowerMode.value = startInBg
+        bleMesh.start(cfg, startInBackground = startInBg)
+        nearbyMesh.start(cfg, startPaused = startInBg)
         nostrClient.start(cfg)
         startNostrPresenceLoop()
-        if (!_isAppInForeground.value) {
-            bleMesh.setBackgroundMode(true)
-        }
     }
 
     fun stop() {
@@ -352,8 +367,9 @@ class SyncCoordinator(
 
     fun restartMeshOnly() {
         val cfg = prefs.currentConfig ?: return
-        bleMesh.start(cfg)
-        nearbyMesh.start(cfg)
+        val inBg = !_isAppInForeground.value
+        bleMesh.start(cfg, startInBackground = inBg)
+        nearbyMesh.start(cfg, startPaused = inBg)
     }
 
     fun restartNostrOnly() {
@@ -1252,18 +1268,26 @@ class SyncCoordinator(
     private fun startNostrPresenceLoop() {
         presenceLoopJob?.cancel()
         presenceLoopJob = scope.launch {
-            var minutesElapsed = 0
+            var fgTicks = 0
             while (isActive && startedGroupId != null) {
-                delay(60_000L)
+                val inFg = _isAppInForeground.value
+                // In Background, sleep the full 5-minute interval directly instead of waking every 1 minute
+                delay(if (inFg) FOREGROUND_PRESENCE_TICK_MS else BACKGROUND_PRESENCE_INTERVAL_MS)
                 if (startedGroupId == null) break
-                minutesElapsed++
-                if (_isAppInForeground.value) {
-                    _presenceTick.value = System.currentTimeMillis()
-                }
 
                 val cfg = prefs.currentConfig ?: continue
-                val heartbeatPeriodMin = if (_isAppInForeground.value) 2 else 5
-                if (minutesElapsed % heartbeatPeriodMin == 0) {
+                if (_isAppInForeground.value) {
+                    _presenceTick.value = System.currentTimeMillis()
+                    fgTicks++
+                    if (fgTicks % 2 == 0) {
+                        if (nostrClient.hasConnectedRelay) {
+                            publishNostrPresenceNow(cfg)
+                        } else {
+                            nostrClient.ensureConnected()
+                        }
+                    }
+                } else {
+                    fgTicks = 0
                     if (nostrClient.hasConnectedRelay) {
                         publishNostrPresenceNow(cfg)
                     } else {
@@ -1321,6 +1345,8 @@ class SyncCoordinator(
 
     companion object {
         private const val NOSTR_ONLINE_WINDOW_MS = 8 * 60_000L
+        private const val FOREGROUND_PRESENCE_TICK_MS = 60_000L
+        private const val BACKGROUND_PRESENCE_INTERVAL_MS = 5 * 60_000L
         private const val INTERNET_PTT_MAX_AGE_MS = 45_000L
         private const val NOSTR_CONNECT_SYNC_DEBOUNCE_MS = 15_000L
         private const val PRESENCE_PUBLISH_MIN_INTERVAL_MS = 30_000L

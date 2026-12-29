@@ -89,9 +89,10 @@ class MeshForegroundService : Service() {
             serviceScope.launch {
                 @OptIn(FlowPreview::class)
                 combine(coordinator.peers, coordinator.relayStatuses, coordinator.isBackgroundPowerMode) { peers, relays, bgMode ->
+                    val rawRelays = relays.count { it.connected }
                     Triple(
                         peers.count { it.connected },
-                        relays.count { it.connected },
+                        effectiveNotificationRelayCount(rawRelays, bgMode),
                         bgMode
                     )
                 }.distinctUntilChanged().debounce(1_500L).collect { (nearbyCount, connectedRelays, bgMode) ->
@@ -275,6 +276,17 @@ class MeshForegroundService : Service() {
         private const val REVIVE_REQUEST_CODE = 3001
         private const val ACTION_STOP = "com.baanlink.app.STOP_MESH"
         private const val EXTRA_FORCE_RESTART = "force_restart"
+
+        /**
+         * In background mode, the status notification only distinguishes online (>0) vs offline (0),
+         * so collapse relay count fluctuations (3 -> 2 -> 1 -> 3) to avoid waking NotificationManagerService.
+         */
+        fun effectiveNotificationRelayCount(connectedRelays: Int, backgroundPowerMode: Boolean): Int =
+            if (backgroundPowerMode) {
+                if (connectedRelays > 0) 1 else 0
+            } else {
+                connectedRelays
+            }
 
         fun start(context: Context, forceRestart: Boolean = false) {
             val intent = Intent(context, MeshForegroundService::class.java).apply {
