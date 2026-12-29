@@ -195,6 +195,19 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
+    /**
+     * Removes a member entry locally without revoking them (e.g., cleaning up our own
+     * recovered adminDeviceId from the remote members list after Admin Recovery).
+     */
+    fun removeMemberEntry(groupId: String, deviceId: String) {
+        if (deviceId.isBlank()) return
+        synchronized(lock) {
+            writableDatabase.delete(TABLE_MEMBERS, "group_id = ? AND device_id = ?", arrayOf(groupId, deviceId))
+            memberWriteCache.remove("$groupId:$deviceId")
+            _membersFlow.value = queryMembersForGroup(groupId)
+        }
+    }
+
     fun upsertMember(
         groupId: String,
         deviceId: String,

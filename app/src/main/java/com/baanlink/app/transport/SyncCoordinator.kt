@@ -543,6 +543,7 @@ class SyncCoordinator(
                 senderId = updated.deviceId,
                 senderName = updated.nickname,
                 senderIcon = updated.avatarIcon,
+                adminSecretHash = updated.adminSecretHash.takeIf { updated.isAdmin && it.isNotBlank() },
                 type = PacketType.PROFILE_UPDATE,
                 timestampMs = System.currentTimeMillis(),
                 ttl = FamilyPacket.DEFAULT_TTL
@@ -565,6 +566,51 @@ class SyncCoordinator(
             val bleSent = bleMesh.broadcastFrame(frame)
             if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, updated.groupId)
             if (bleSent > 0) db.markSyncedViaBle(packet.messageId, updated.groupId)
+        }
+    }
+
+    /**
+     * Broadcasts the Host Admin's public adminSecretHash commitment via a hidden PROFILE_UPDATE
+     * control packet (100% backward-compatible with v1.0.x devices) so all family phones lock
+     * onto the cryptographic Admin Recovery commitment permanently.
+     */
+    fun broadcastAdminIdentityLock() {
+        val cfg = prefs.currentConfig ?: return
+        if (!cfg.isAdmin || cfg.adminSecretHash.isBlank()) return
+        scope.launch {
+            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname, cfg.avatarIcon)
+            nearbyMesh.broadcastFrame(hello)
+            bleMesh.broadcastFrame(hello)
+
+            val packet = FamilyPacket(
+                messageId = "adminlock_${cfg.deviceId}_${System.currentTimeMillis()}",
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                senderIcon = cfg.avatarIcon,
+                adminSecretHash = cfg.adminSecretHash,
+                type = PacketType.PROFILE_UPDATE,
+                timestampMs = System.currentTimeMillis(),
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+            markPacketIdSeen(packet.messageId)
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, cfg.groupId)
         }
     }
 
@@ -890,7 +936,7 @@ class SyncCoordinator(
             if (!isNewRename) return
         }
 
-        // Handle live personal avatar icon updates from any member or Host Admin
+        // Handle live personal avatar icon updates & cryptographic adminSecretHash lock
         if (packet.type == PacketType.PROFILE_UPDATE) {
             if (packet.senderId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, packet.senderId)) {
                 db.upsertMember(
@@ -899,6 +945,13 @@ class SyncCoordinator(
                     nickname = packet.senderName,
                     avatarIcon = packet.senderIcon ?: ""
                 )
+            }
+            val remoteAdminHash = packet.adminSecretHash
+            if (!remoteAdminHash.isNullOrBlank() &&
+                cfg.adminDeviceId.isNotBlank() &&
+                packet.senderId == cfg.adminDeviceId
+            ) {
+                prefs.applyRemoteAdminSecretHash(remoteAdminHash)
             }
             val isNewProfile = db.upsertMessage(
                 packet = packet,

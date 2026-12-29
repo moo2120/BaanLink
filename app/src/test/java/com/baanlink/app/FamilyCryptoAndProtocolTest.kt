@@ -220,6 +220,47 @@ class FamilyCryptoAndProtocolTest {
     }
 
     @Test
+    fun adminRecoveryUriRoundTripAndMemberInviteNeverLeaksSecret() {
+        val key = FamilyCrypto.generateFamilyKeyBase64()
+        val adminSecret = FamilyCrypto.generateAdminSecretBase64()
+        val adminHash = FamilyCrypto.deriveAdminSecretHash(adminSecret)
+        assertEquals(32, adminHash.length)
+
+        val memberInviteUri = FamilyCrypto.buildInviteUri(
+            familyName = "บ้านสุขใจ",
+            familyKeyBase64 = key,
+            adminDeviceId = "dev-host-s23",
+            adminSecretHash = adminHash
+        )
+        assertFalse("Member invite must NEVER contain adminSecret", memberInviteUri.contains(adminSecret))
+        assertNull("Member invite must NOT parse as admin recovery", FamilyCrypto.parseAdminRecoveryUri(memberInviteUri))
+        val parsedMember = FamilyCrypto.parseInviteUri(memberInviteUri)
+        assertNotNull(parsedMember)
+        assertEquals("dev-host-s23", parsedMember!!.adminDeviceId)
+        assertEquals(adminHash, parsedMember.adminSecretHash)
+
+        val adminRecoveryUri = FamilyCrypto.buildAdminRecoveryUri(
+            familyName = "บ้านสุขใจ",
+            familyKeyBase64 = key,
+            adminDeviceId = "dev-host-s23",
+            adminSecretBase64 = adminSecret,
+            nickname = "พ่อ",
+            avatarIcon = "HOME"
+        )
+        assertTrue(adminRecoveryUri.startsWith("baanlink://admin-v1?"))
+        val wrappedText = "สำรองเจ้าบ้าน:\n$adminRecoveryUri\nห้ามแชร์"
+        val parsedRecovery = FamilyCrypto.parseAdminRecoveryUri(wrappedText)
+        assertNotNull(parsedRecovery)
+        assertEquals("บ้านสุขใจ", parsedRecovery!!.familyName)
+        assertEquals(key, parsedRecovery.familyKeyBase64)
+        assertEquals("dev-host-s23", parsedRecovery.adminDeviceId)
+        assertEquals(adminSecret, parsedRecovery.adminSecretBase64)
+        assertEquals(adminHash, parsedRecovery.adminSecretHash)
+        assertEquals("พ่อ", parsedRecovery.nickname)
+        assertEquals("HOME", parsedRecovery.avatarIcon)
+    }
+
+    @Test
     fun controlPacketClassificationProtectsSyncLoopPrevention() {
         assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.CLEAR_CHAT))
         assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.PROFILE_UPDATE))

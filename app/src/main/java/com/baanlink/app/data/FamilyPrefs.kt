@@ -40,12 +40,16 @@ class FamilyPrefs(context: Context) {
         val deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString()
         val key = FamilyCrypto.generateFamilyKeyBase64()
         val groupId = FamilyCrypto.deriveGroupId(key)
+        val adminSecret = FamilyCrypto.generateAdminSecretBase64()
+        val adminSecretHash = FamilyCrypto.deriveAdminSecretHash(adminSecret)
         return saveFamily(
             familyName = familyName.trim(),
             familyKeyBase64 = key,
             groupId = groupId,
             nickname = nickname.trim(),
             adminDeviceId = deviceId,
+            adminSecretBase64 = adminSecret,
+            adminSecretHash = adminSecretHash,
             explicitDeviceId = deviceId
         )
     }
@@ -54,7 +58,8 @@ class FamilyPrefs(context: Context) {
         familyName: String,
         familyKeyBase64: String,
         nickname: String,
-        adminDeviceId: String = ""
+        adminDeviceId: String = "",
+        adminSecretHash: String = ""
     ): FamilyConfig {
         val groupId = FamilyCrypto.deriveGroupId(familyKeyBase64)
         return saveFamily(
@@ -62,24 +67,124 @@ class FamilyPrefs(context: Context) {
             familyKeyBase64 = familyKeyBase64.trim(),
             groupId = groupId,
             nickname = nickname.trim(),
-            adminDeviceId = adminDeviceId.trim()
+            adminDeviceId = adminDeviceId.trim(),
+            adminSecretBase64 = "",
+            adminSecretHash = adminSecretHash.trim()
         )
     }
 
     /**
+     * Restores full Host Admin identity on a freshly installed / replacement phone using
+     * the secret Admin Recovery URI (`baanlink://admin-v1?...`).
+     */
+    fun restoreAdminFromRecovery(
+        recovery: com.baanlink.app.crypto.FamilyAdminRecovery,
+        fallbackNickname: String
+    ): FamilyConfig {
+        val effectiveNick = fallbackNickname.trim().ifBlank {
+            recovery.nickname.ifBlank { "เจ้าบ้าน" }
+        }
+        val cfg = saveFamily(
+            familyName = recovery.familyName,
+            familyKeyBase64 = recovery.familyKeyBase64,
+            groupId = recovery.groupId,
+            nickname = effectiveNick,
+            adminDeviceId = recovery.adminDeviceId,
+            adminSecretBase64 = recovery.adminSecretBase64,
+            adminSecretHash = recovery.adminSecretHash,
+            explicitDeviceId = recovery.adminDeviceId
+        )
+        if (recovery.avatarIcon.isNotBlank()) {
+            return setAvatarIcon(recovery.avatarIcon) ?: cfg
+        }
+        return cfg
+    }
+
+    /**
+     * Promotes an already-joined device in-place back to Host Admin after verifying
+     * a matching Admin Recovery URI (`baanlink://admin-v1?...`), preserving local chat history.
+     */
+    fun promoteCurrentDeviceWithRecovery(
+        recovery: com.baanlink.app.crypto.FamilyAdminRecovery
+    ): Result<FamilyConfig> {
+        val cur = currentConfig ?: return Result.failure(IllegalStateException("ยังไม่ได้เข้าร่วมวงครอบครัว"))
+        if (recovery.groupId != cur.groupId) {
+            return Result.failure(IllegalArgumentException("รหัสกู้คืนเจ้าบ้านนี้เป็นของวงครอบครัวอื่น"))
+        }
+        if (cur.adminSecretHash.isNotBlank() && recovery.adminSecretHash != cur.adminSecretHash) {
+            return Result.failure(SecurityException("รหัสลับกู้คืนเจ้าบ้านไม่ตรงกับกลุ่มนี้"))
+        }
+        if (cur.adminDeviceId.isNotBlank() && recovery.adminDeviceId != cur.adminDeviceId) {
+            return Result.failure(SecurityException("รหัสเครื่องเจ้าบ้านในลิงก์ไม่ตรงกับกลุ่มนี้"))
+        }
+        prefs.edit()
+            .putString(KEY_DEVICE_ID, recovery.adminDeviceId)
+            .putString(KEY_ADMIN_DEVICE_ID, recovery.adminDeviceId)
+            .putString(KEY_ADMIN_SECRET, recovery.adminSecretBase64)
+            .putString(KEY_ADMIN_SECRET_HASH, recovery.adminSecretHash)
+            .apply()
+        val updated = loadConfig()!!
+        _configFlow.value = updated
+        return Result.success(updated)
+    }
+
+    /**
+     * One-time migration recovery for legacy pre-v1.0.11 groups where no Admin Recovery Key existed yet
+     * (`adminSecretHash` is blank). Restores the original Host Admin deviceId and immediately seals
+     * the group with a fresh 256-bit cryptographic adminSecret + adminSecretHash.
+     */
+    fun restoreLegacyHostAdmin(): FamilyConfig? {
+        val cur = currentConfig ?: return null
+        if (cur.isAdmin) return cur
+        if (cur.adminSecretHash.isNotBlank()) return null
+        val targetAdminId = cur.adminDeviceId.ifBlank { cur.deviceId }
+        val newSecret = FamilyCrypto.generateAdminSecretBase64()
+        val newHash = FamilyCrypto.deriveAdminSecretHash(newSecret)
+        prefs.edit()
+            .putString(KEY_DEVICE_ID, targetAdminId)
+            .putString(KEY_ADMIN_DEVICE_ID, targetAdminId)
+            .putString(KEY_ADMIN_SECRET, newSecret)
+            .putString(KEY_ADMIN_SECRET_HASH, newHash)
+            .apply()
+        val updated = loadConfig()
+        _configFlow.value = updated
+        return updated
+    }
+
+    /**
+     * Permanently locks a member phone onto the Host Admin's cryptographic secret hash
+     * once synced from the authenticated Host Admin, disabling legacy fallback recovery forever.
+     */
+    fun applyRemoteAdminSecretHash(hash: String): Boolean {
+        val clean = hash.trim()
+        if (clean.isEmpty()) return false
+        val cur = currentConfig ?: return false
+        if (cur.adminSecretHash == clean) return false
+        // Only lock if not yet locked (or if we are not admin and host rotated)
+        if (cur.isAdmin) return false
+        prefs.edit().putString(KEY_ADMIN_SECRET_HASH, clean).apply()
+        _configFlow.value = loadConfig()
+        return true
+    }
+
+    /**
      * Generates a fresh Family Secret Key (hard-revokes lost/stolen phones) while keeping
-     * the same family name and host admin identity.
+     * the same family name and host admin identity, and rotates the Admin Recovery Secret too.
      */
     fun rotateFamilyKey(): FamilyConfig? {
         val cur = currentConfig ?: return null
         val newKey = FamilyCrypto.generateFamilyKeyBase64()
         val newGroupId = FamilyCrypto.deriveGroupId(newKey)
+        val newAdminSecret = FamilyCrypto.generateAdminSecretBase64()
+        val newAdminHash = FamilyCrypto.deriveAdminSecretHash(newAdminSecret)
         return saveFamily(
             familyName = cur.familyName,
             familyKeyBase64 = newKey,
             groupId = newGroupId,
             nickname = cur.nickname,
             adminDeviceId = cur.deviceId,
+            adminSecretBase64 = newAdminSecret,
+            adminSecretHash = newAdminHash,
             explicitDeviceId = cur.deviceId
         )
     }
@@ -90,7 +195,13 @@ class FamilyPrefs(context: Context) {
     fun claimAdminForLegacyGroup() {
         val cur = currentConfig ?: return
         if (cur.adminDeviceId.isNotBlank()) return
-        prefs.edit().putString(KEY_ADMIN_DEVICE_ID, cur.deviceId).apply()
+        val newSecret = FamilyCrypto.generateAdminSecretBase64()
+        val newHash = FamilyCrypto.deriveAdminSecretHash(newSecret)
+        prefs.edit()
+            .putString(KEY_ADMIN_DEVICE_ID, cur.deviceId)
+            .putString(KEY_ADMIN_SECRET, newSecret)
+            .putString(KEY_ADMIN_SECRET_HASH, newHash)
+            .apply()
         _configFlow.value = loadConfig()
     }
 
@@ -143,6 +254,8 @@ class FamilyPrefs(context: Context) {
         groupId: String,
         nickname: String,
         adminDeviceId: String,
+        adminSecretBase64: String = "",
+        adminSecretHash: String = "",
         explicitDeviceId: String? = null
     ): FamilyConfig {
         val deviceId = explicitDeviceId ?: prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString()
@@ -155,6 +268,8 @@ class FamilyPrefs(context: Context) {
             .putString(KEY_GROUP_ID, groupId)
             .putString(KEY_DEVICE_ID, deviceId)
             .putString(KEY_ADMIN_DEVICE_ID, adminDeviceId)
+            .putString(KEY_ADMIN_SECRET, adminSecretBase64)
+            .putString(KEY_ADMIN_SECRET_HASH, adminSecretHash)
             .putString(KEY_NICKNAME, nickname.ifBlank { "สมาชิก" })
             .putString(KEY_NOSTR_PRIV, nostrPrivKey)
             .putString(KEY_RELAYS, relays.joinToString("\n"))
@@ -243,6 +358,8 @@ class FamilyPrefs(context: Context) {
             .remove(KEY_FAMILY_KEY)
             .remove(KEY_GROUP_ID)
             .remove(KEY_ADMIN_DEVICE_ID)
+            .remove(KEY_ADMIN_SECRET)
+            .remove(KEY_ADMIN_SECRET_HASH)
             .remove(KEY_LAST_GROUP_RENAME_TS)
             .putBoolean(KEY_GRACEFUL_STOP, true)
             .putBoolean(KEY_UNEXPECTED_KILL, false)
@@ -262,6 +379,20 @@ class FamilyPrefs(context: Context) {
         val groupId = prefs.getString(KEY_GROUP_ID, null) ?: FamilyCrypto.deriveGroupId(key)
         val deviceId = prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString()
         val adminDeviceId = prefs.getString(KEY_ADMIN_DEVICE_ID, "") ?: ""
+        var adminSecret = prefs.getString(KEY_ADMIN_SECRET, "") ?: ""
+        var adminSecretHash = prefs.getString(KEY_ADMIN_SECRET_HASH, "") ?: ""
+        // Auto-provision Admin Recovery Secret for existing Host Admins upgrading from <= v1.0.10
+        if (adminDeviceId.isNotBlank() && adminDeviceId == deviceId && adminSecret.isBlank()) {
+            adminSecret = FamilyCrypto.generateAdminSecretBase64()
+            adminSecretHash = FamilyCrypto.deriveAdminSecretHash(adminSecret)
+            prefs.edit()
+                .putString(KEY_ADMIN_SECRET, adminSecret)
+                .putString(KEY_ADMIN_SECRET_HASH, adminSecretHash)
+                .apply()
+        } else if (adminSecret.isNotBlank() && adminSecretHash.isBlank()) {
+            adminSecretHash = FamilyCrypto.deriveAdminSecretHash(adminSecret)
+            prefs.edit().putString(KEY_ADMIN_SECRET_HASH, adminSecretHash).apply()
+        }
         val nostrPriv = prefs.getString(KEY_NOSTR_PRIV, null) ?: NostrCrypto.generatePrivateKeyHex()
         val name = prefs.getString(KEY_FAMILY_NAME, "วงครอบครัว") ?: "วงครอบครัว"
         val nickname = prefs.getString(KEY_NICKNAME, "สมาชิก") ?: "สมาชิก"
@@ -279,6 +410,8 @@ class FamilyPrefs(context: Context) {
             nickname = nickname,
             avatarIcon = avatarIcon,
             adminDeviceId = adminDeviceId,
+            adminSecretBase64 = adminSecret,
+            adminSecretHash = adminSecretHash,
             nostrPrivKeyHex = nostrPriv,
             relays = getRelays(),
             batterySaverMode = batterySaver,
@@ -294,6 +427,8 @@ class FamilyPrefs(context: Context) {
         private const val KEY_GROUP_ID = "group_id"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_ADMIN_DEVICE_ID = "admin_device_id"
+        private const val KEY_ADMIN_SECRET = "admin_secret"
+        private const val KEY_ADMIN_SECRET_HASH = "admin_secret_hash"
         private const val KEY_NICKNAME = "nickname"
         private const val KEY_AVATAR_ICON = "avatar_icon"
         private const val KEY_LAST_GROUP_RENAME_TS = "last_group_rename_ts"

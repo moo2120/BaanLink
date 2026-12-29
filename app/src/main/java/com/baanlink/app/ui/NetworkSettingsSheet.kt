@@ -42,7 +42,10 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WifiTethering
@@ -113,6 +116,8 @@ fun NetworkSettingsSheet(
     onRenameFamily: (String) -> Unit,
     onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
+    onRestoreAdminByInput: (String, (String?) -> Unit) -> Unit,
+    onRestoreLegacyAdmin: () -> Boolean,
     onRotateFamilyKey: () -> Unit,
     onSelectDirectChat: (String) -> Unit,
     onRequestBatteryExemption: () -> Unit,
@@ -132,9 +137,29 @@ fun NetworkSettingsSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val inviteUri = remember(config) {
-        FamilyCrypto.buildInviteUri(config.familyName, config.familyKeyBase64, config.adminDeviceId)
+        FamilyCrypto.buildInviteUri(
+            familyName = config.familyName,
+            familyKeyBase64 = config.familyKeyBase64,
+            adminDeviceId = config.adminDeviceId,
+            adminSecretHash = config.adminSecretHash
+        )
     }
     val qrBitmap = remember(inviteUri) { QrCodeHelper.generateQrBitmap(inviteUri, 520) }
+    val adminRecoveryUri = remember(config) {
+        if (config.isAdmin && config.adminSecretBase64.isNotBlank()) {
+            FamilyCrypto.buildAdminRecoveryUri(
+                familyName = config.familyName,
+                familyKeyBase64 = config.familyKeyBase64,
+                adminDeviceId = config.adminDeviceId,
+                adminSecretBase64 = config.adminSecretBase64,
+                nickname = config.nickname,
+                avatarIcon = config.avatarIcon
+            )
+        } else null
+    }
+    val adminRecoveryQrBitmap = remember(adminRecoveryUri) {
+        adminRecoveryUri?.let { QrCodeHelper.generateQrBitmap(it, 520) }
+    }
     val apkQrBitmap = remember(apkServerUrl) {
         apkServerUrl?.let { QrCodeHelper.generateQrBitmap(it, 420) }
     }
@@ -145,6 +170,13 @@ fun NetworkSettingsSheet(
     var confirmRotateKey by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showAdminRecoveryBackupDialog by remember { mutableStateOf(false) }
+    var showAdminRecoveryRestoreDialog by remember { mutableStateOf(false) }
+    var showRecoveryQrScanner by remember { mutableStateOf(false) }
+    var recoveryInputDraft by remember { mutableStateOf("") }
+    var recoveryError by remember { mutableStateOf<String?>(null) }
+    var isRestoringAdmin by remember { mutableStateOf(false) }
+    var legacyConfirmFamilyName by remember { mutableStateOf("") }
     var familyNameDraft by remember(config.familyName) { mutableStateOf(config.familyName) }
     var memberPendingRemove by remember { mutableStateOf<FamilyMember?>(null) }
 
@@ -430,6 +462,19 @@ fun NetworkSettingsSheet(
 
                 if (config.isAdmin) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+                    Button(
+                        onClick = { showAdminRecoveryBackupDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.dmPurple)
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("สำรองสิทธิ์เจ้าบ้าน (Admin Recovery Link / QR)", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
                             familyNameDraft = config.familyName
@@ -470,6 +515,25 @@ fun NetworkSettingsSheet(
                         Icon(Icons.Default.Key, contentDescription = null, tint = colors.radioAmber, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("รีเซ็ตคีย์วงใหม่ (กรณีมือถือหาย)", color = colors.radioAmber, fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (config.adminDeviceId.isNotBlank()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
+                    OutlinedButton(
+                        onClick = {
+                            recoveryInputDraft = ""
+                            recoveryError = null
+                            legacyConfirmFamilyName = ""
+                            showAdminRecoveryRestoreDialog = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.dmPurple)
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null, tint = colors.dmPurple, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("กู้คืนสิทธิ์เจ้าบ้าน (Admin Recovery)", color = colors.dmPurple, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -975,6 +1039,235 @@ fun NetworkSettingsSheet(
             dismissButton = {
                 TextButton(onClick = { confirmRotateKey = false }) { Text("ยกเลิก") }
             }
+        )
+    }
+
+    // Host Admin Secret Recovery Backup Dialog (QR + Link)
+    if (showAdminRecoveryBackupDialog && adminRecoveryUri != null) {
+        AlertDialog(
+            onDismissRequest = { showAdminRecoveryBackupDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = colors.dmPurple)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("สำรองสิทธิ์เจ้าบ้าน (ความลับ)", color = colors.textPrimary)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        color = colors.sosRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.sosRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "เก็บไว้ส่วนตัวเฉพาะเจ้าบ้าน (ห้ามส่งให้สมาชิกทั่วไป) ใช้สแกนหรือวางลิงก์นี้เพื่อกู้คืนสิทธิ์เจ้าบ้านทันทีเมื่อล้างเครื่องหรือเปลี่ยนมือถือใหม่",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.sosRed,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (adminRecoveryQrBitmap != null) {
+                        Image(
+                            bitmap = adminRecoveryQrBitmap.asImageBitmap(),
+                            contentDescription = "Admin Recovery QR Code",
+                            modifier = Modifier
+                                .size(204.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White)
+                                .padding(8.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("BaanLink Admin Recovery", adminRecoveryUri))
+                            Toast.makeText(context, "คัดลอก Admin Recovery Link แล้ว (เก็บไว้ในที่ปลอดภัย)", Toast.LENGTH_LONG).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.dmPurple)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("คัดลอก Admin Recovery Link", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "BaanLink Admin Recovery (${config.familyName})")
+                                putExtra(
+                                    android.content.Intent.EXTRA_TEXT,
+                                    "ลิงก์กู้คืนสิทธิ์เจ้าบ้าน BaanLink (${config.familyName}) — เก็บเป็นความลับส่วนตัว:\n$adminRecoveryUri"
+                                )
+                            }
+                            context.startActivity(android.content.Intent.createChooser(sendIntent, "เก็บ Admin Recovery Link ไว้ส่วนตัว"))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("บันทึก / แชร์เก็บไว้ส่วนตัว")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAdminRecoveryBackupDialog = false }) {
+                    Text("ปิด", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // Restore Host Admin Dialog (for non-admin device via Admin Recovery Link/QR + legacy pre-v1.0.11 fallback)
+    if (showAdminRecoveryRestoreDialog && !config.isAdmin) {
+        AlertDialog(
+            onDismissRequest = { if (!isRestoringAdmin) showAdminRecoveryRestoreDialog = false },
+            containerColor = colors.surface,
+            title = { Text("กู้คืนสิทธิ์เจ้าบ้าน", color = colors.textPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "สแกน Admin Recovery QR หรือวางลิงก์ baanlink://admin-v1?... ที่คุณสำรองไว้ เพื่อคืนสิทธิ์เจ้าบ้านให้เครื่องนี้ทันทีโดยไม่เสียประวัติแชท",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OutlinedButton(
+                        onClick = { showRecoveryQrScanner = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.dmPurple)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = colors.dmPurple, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("สแกน Admin Recovery QR", color = colors.dmPurple, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = recoveryInputDraft,
+                        onValueChange = {
+                            recoveryInputDraft = it
+                            recoveryError = null
+                        },
+                        label = { Text("วาง baanlink://admin-v1?... หรือ URL .txt") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Button(
+                        enabled = !isRestoringAdmin && recoveryInputDraft.trim().isNotEmpty(),
+                        onClick = {
+                            isRestoringAdmin = true
+                            recoveryError = null
+                            onRestoreAdminByInput(recoveryInputDraft) { err ->
+                                isRestoringAdmin = false
+                                if (err == null) {
+                                    showAdminRecoveryRestoreDialog = false
+                                    showAdminRecoveryBackupDialog = true
+                                } else {
+                                    recoveryError = err
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.dmPurple)
+                    ) {
+                        Text(
+                            if (isRestoringAdmin) "กำลังตรวจสอบรหัสลับ..." else "ยืนยันกู้คืนด้วย Admin Recovery Link",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (recoveryError != null) {
+                        Text(
+                            text = recoveryError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.sosRed,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    // One-time migration recovery ONLY for legacy pre-v1.0.11 groups (before adminSecretHash existed)
+                    if (config.adminSecretHash.isBlank()) {
+                        HorizontalDivider(color = colors.hairline)
+                        Text(
+                            text = "กู้คืนสิทธิ์เจ้าบ้านเดิม (กลุ่มก่อน v1.0.11)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.radioAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "กลุ่มนี้สร้างก่อนมีระบบ Admin Recovery Link — หากเครื่องนี้คือเครื่องหลักเดิมที่เพิ่งลบลงใหม่ ให้พิมพ์ชื่อกลุ่ม \"${config.familyName}\" เพื่อคืนสิทธิ์และล็อกกลุ่มด้วยคีย์ลับใหม่ทันที",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                        OutlinedTextField(
+                            value = legacyConfirmFamilyName,
+                            onValueChange = { legacyConfirmFamilyName = it },
+                            label = { Text("พิมพ์ชื่อกลุ่ม \"${config.familyName}\" เพื่อยืนยัน") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedButton(
+                            enabled = legacyConfirmFamilyName.trim() == config.familyName.trim(),
+                            onClick = {
+                                if (onRestoreLegacyAdmin()) {
+                                    showAdminRecoveryRestoreDialog = false
+                                    showAdminRecoveryBackupDialog = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.radioAmber)
+                        ) {
+                            Text("คืนสิทธิ์เจ้าบ้านเดิมและสร้าง Recovery Link", color = colors.radioAmber, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isRestoringAdmin,
+                    onClick = { showAdminRecoveryRestoreDialog = false }
+                ) { Text("ปิด") }
+            }
+        )
+    }
+
+    if (showRecoveryQrScanner) {
+        QrScannerDialog(
+            onQrScanned = { scanned ->
+                showRecoveryQrScanner = false
+                recoveryInputDraft = scanned
+                isRestoringAdmin = true
+                recoveryError = null
+                onRestoreAdminByInput(scanned) { err ->
+                    isRestoringAdmin = false
+                    if (err == null) {
+                        showAdminRecoveryRestoreDialog = false
+                        showAdminRecoveryBackupDialog = true
+                    } else {
+                        recoveryError = err
+                    }
+                }
+            },
+            onDismiss = { showRecoveryQrScanner = false }
         )
     }
 

@@ -204,7 +204,76 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun claimAdminForLegacyGroup() {
         prefs.claimAdminForLegacyGroup()
-        showBanner("ตั้งเครื่องนี้เป็นเครื่องหลักเรียบร้อยแล้ว")
+        coordinator.broadcastAdminIdentityLock()
+        showBanner("ตั้งเครื่องนี้เป็นเครื่องหลักเรียบร้อยแล้ว (อย่าลืมสำรอง Admin Recovery Link)")
+    }
+
+    /**
+     * One-time legacy Host Admin recovery for pre-v1.0.11 groups where adminSecretHash is not yet set.
+     * Restores the original adminDeviceId, seals the group with a new 256-bit adminSecret, and syncs
+     * the public commitment hash to all family devices.
+     */
+    fun restoreLegacyHostAdmin(): Boolean {
+        val updated = prefs.restoreLegacyHostAdmin() ?: return false
+        db.removeMemberEntry(updated.groupId, updated.deviceId)
+        db.refresh(updated.groupId)
+        startNetworking(forceRestart = true)
+        coordinator.broadcastAdminIdentityLock()
+        showBanner("กู้คืนสิทธิ์เจ้าบ้านสำเร็จแล้ว! กรุณาเก็บ Admin Recovery Link / QR ไว้ส่วนตัว")
+        return true
+    }
+
+    /**
+     * Promotes an already-joined device in-place back to Host Admin using a private
+     * `baanlink://admin-v1?...` Admin Recovery URI, plain text, or remote `.txt` URL.
+     */
+    fun restoreAdminByInput(
+        rawInput: String,
+        onResult: (errorMessage: String?) -> Unit
+    ) {
+        val direct = FamilyCrypto.parseAdminRecoveryUri(rawInput)
+        if (direct != null) {
+            onResult(applyInPlaceAdminRecovery(direct))
+            return
+        }
+        val remoteUrl = FamilyCrypto.extractRemoteHttpUrl(rawInput)
+        if (remoteUrl == null) {
+            onResult("ไม่พบลิงก์กู้คืนเจ้าบ้าน (baanlink://admin-v1?...) ที่ถูกต้อง")
+            return
+        }
+        viewModelScope.launch {
+            val fetched = fetchRemoteTextFile(remoteUrl)
+            val err = fetched.fold(
+                onSuccess = { body ->
+                    val parsed = FamilyCrypto.parseAdminRecoveryUri(body)
+                    if (parsed != null) {
+                        applyInPlaceAdminRecovery(parsed)
+                    } else {
+                        "ไม่พบโค้ด baanlink://admin-v1?... ภายในไฟล์ข้อความจากลิงก์นี้"
+                    }
+                },
+                onFailure = { e ->
+                    "เปิดลิงก์กู้คืนไม่ได้ (${e.message?.take(40) ?: "กรุณาเช็กอินเทอร์เน็ต"})"
+                }
+            )
+            onResult(err)
+        }
+    }
+
+    private fun applyInPlaceAdminRecovery(recovery: com.baanlink.app.crypto.FamilyAdminRecovery): String? {
+        return prefs.promoteCurrentDeviceWithRecovery(recovery).fold(
+            onSuccess = { updated ->
+                db.removeMemberEntry(updated.groupId, updated.deviceId)
+                db.refresh(updated.groupId)
+                startNetworking(forceRestart = true)
+                coordinator.broadcastAdminIdentityLock()
+                showBanner("กู้คืนสิทธิ์เจ้าบ้านของ \"${updated.familyName}\" สำเร็จแล้ว")
+                null
+            },
+            onFailure = { e ->
+                e.message ?: "ไม่สามารถกู้คืนสิทธิ์เจ้าบ้านได้"
+            }
+        )
     }
 
     fun rotateFamilyKeyAsAdmin() {
@@ -277,13 +346,24 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun joinFamilyByUri(rawUri: String, nickname: String): String? {
+        val recovery = FamilyCrypto.parseAdminRecoveryUri(rawUri)
+        if (recovery != null) {
+            val cfg = prefs.restoreAdminFromRecovery(recovery, fallbackNickname = nickname)
+            db.removeMemberEntry(cfg.groupId, cfg.deviceId)
+            db.refresh(cfg.groupId)
+            startNetworking(forceRestart = true)
+            coordinator.broadcastAdminIdentityLock()
+            showBanner("กู้คืนสิทธิ์เจ้าบ้านของวง \"${cfg.familyName}\" สำเร็จแล้ว")
+            return null
+        }
         val invite = FamilyCrypto.parseInviteUri(rawUri)
             ?: return "รหัสหรือ QR วงครอบครัวไม่ถูกต้อง กรุณาลองใหม่"
         val cfg = prefs.joinFamily(
             familyName = invite.familyName,
             familyKeyBase64 = invite.familyKeyBase64,
             nickname = nickname,
-            adminDeviceId = invite.adminDeviceId
+            adminDeviceId = invite.adminDeviceId,
+            adminSecretHash = invite.adminSecretHash
         )
         db.refresh(cfg.groupId)
         startNetworking(forceRestart = true)
@@ -292,10 +372,10 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Joins a family from either:
-     * 1. A direct `baanlink://v1?...` invite URI,
-     * 2. Arbitrary plain text containing a `baanlink://v1?...` invite URI, OR
-     * 3. An `http(s)://` URL pointing to a plain-text file containing a `baanlink://v1?...` invite URI.
+     * Joins a family or restores Host Admin from:
+     * 1. A direct `baanlink://v1?...` (member invite) or `baanlink://admin-v1?...` (Host Admin recovery),
+     * 2. Arbitrary plain text containing either URI, OR
+     * 3. An `http(s)://` URL pointing to a plain-text file containing either URI.
      */
     fun joinFamilyByInput(
         rawInput: String,
@@ -303,53 +383,49 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
         onResult: (errorMessage: String?) -> Unit
     ) {
         val cleanNick = nickname.trim()
-        if (cleanNick.isEmpty()) {
-            onResult("กรุณาใส่ชื่อของคุณ")
+        val directRecovery = FamilyCrypto.parseAdminRecoveryUri(rawInput)
+        if (directRecovery != null) {
+            if (cleanNick.isEmpty() && directRecovery.nickname.isBlank()) {
+                onResult("กรุณาใส่ชื่อของคุณ")
+                return
+            }
+            onResult(joinFamilyByUri(rawInput, cleanNick))
             return
         }
-        // Try local direct URI or plain text with embedded baanlink://v1?... first (100% offline)
         if (FamilyCrypto.parseInviteUri(rawInput) != null) {
+            if (cleanNick.isEmpty()) {
+                onResult("กรุณาใส่ชื่อของคุณ")
+                return
+            }
             onResult(joinFamilyByUri(rawInput, cleanNick))
             return
         }
         val remoteUrl = FamilyCrypto.extractRemoteHttpUrl(rawInput)
         if (remoteUrl == null) {
-            onResult("ไม่พบโค้ด baanlink://v1?... หรือลิงก์ไฟล์ข้อความที่ถูกต้อง")
+            onResult("ไม่พบโค้ด baanlink://... หรือลิงก์ไฟล์ข้อความที่ถูกต้อง")
             return
         }
         viewModelScope.launch {
-            val fetched = withContext(Dispatchers.IO) {
-                try {
-                    val req = Request.Builder()
-                        .url(remoteUrl)
-                        .header("Accept", "text/plain, text/*;q=0.9, */*;q=0.5")
-                        .header("User-Agent", "BaanLink-Android")
-                        .build()
-                    inviteHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            return@withContext Result.failure<String>(Exception("HTTP ${resp.code}"))
-                        }
-                        val stream = resp.body?.byteStream()
-                            ?: return@withContext Result.failure<String>(Exception("ไม่พบเนื้อหาไฟล์"))
-                        val buf = ByteArray(64 * 1024)
-                        var total = 0
-                        while (total < buf.size) {
-                            val r = stream.read(buf, total, buf.size - total)
-                            if (r <= 0) break
-                            total += r
-                        }
-                        Result.success(String(buf, 0, total, Charsets.UTF_8))
-                    }
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
+            val fetched = fetchRemoteTextFile(remoteUrl)
             val err = fetched.fold(
                 onSuccess = { body ->
-                    if (FamilyCrypto.parseInviteUri(body) != null) {
-                        joinFamilyByUri(body, cleanNick)
-                    } else {
-                        "ไม่พบโค้ด baanlink://v1?... ภายในไฟล์ข้อความจากลิงก์นี้"
+                    val rec = FamilyCrypto.parseAdminRecoveryUri(body)
+                    when {
+                        rec != null -> {
+                            if (cleanNick.isEmpty() && rec.nickname.isBlank()) {
+                                "กรุณาใส่ชื่อของคุณ"
+                            } else {
+                                joinFamilyByUri(body, cleanNick)
+                            }
+                        }
+                        FamilyCrypto.parseInviteUri(body) != null -> {
+                            if (cleanNick.isEmpty()) {
+                                "กรุณาใส่ชื่อของคุณ"
+                            } else {
+                                joinFamilyByUri(body, cleanNick)
+                            }
+                        }
+                        else -> "ไม่พบโค้ด baanlink://... ภายในไฟล์ข้อความจากลิงก์นี้"
                     }
                 },
                 onFailure = { e ->
@@ -359,6 +435,34 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
             onResult(err)
         }
     }
+
+    private suspend fun fetchRemoteTextFile(remoteUrl: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder()
+                    .url(remoteUrl)
+                    .header("Accept", "text/plain, text/*;q=0.9, */*;q=0.5")
+                    .header("User-Agent", "BaanLink-Android")
+                    .build()
+                inviteHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure<String>(Exception("HTTP ${resp.code}"))
+                    }
+                    val stream = resp.body?.byteStream()
+                        ?: return@withContext Result.failure<String>(Exception("ไม่พบเนื้อหาไฟล์"))
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0
+                    while (total < buf.size) {
+                        val r = stream.read(buf, total, buf.size - total)
+                        if (r <= 0) break
+                        total += r
+                    }
+                    Result.success(String(buf, 0, total, Charsets.UTF_8))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     fun sendText(text: String) {
         val clean = text.trim()

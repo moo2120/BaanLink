@@ -279,12 +279,8 @@ fun OnboardingScreen(
 
                     OutlinedButton(
                         onClick = {
-                            if (nickname.isBlank()) {
-                                errorMessage = "กรุณาเลือกหรือใส่ชื่อของคุณด้านบนก่อน"
-                            } else {
-                                errorMessage = null
-                                showQrScanner = true
-                            }
+                            errorMessage = null
+                            showQrScanner = true
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -294,7 +290,7 @@ fun OnboardingScreen(
                     ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = colors.tealPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("สแกน QR เข้าร่วมวงครอบครัว", fontWeight = FontWeight.Bold, color = colors.tealPrimary)
+                        Text("สแกน QR เข้าร่วมวง / กู้คืนเจ้าบ้าน", fontWeight = FontWeight.Bold, color = colors.tealPrimary)
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -307,7 +303,7 @@ fun OnboardingScreen(
                             },
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text("วางโค้ดเชิญ / ข้อความ / ลิงก์ไฟล์ .txt")
+                            Text("วางโค้ดเชิญ / ลิงก์กู้คืนเจ้าบ้าน / .txt")
                         }
                     }
 
@@ -324,8 +320,8 @@ fun OnboardingScreen(
                                     manualInviteCode = it
                                     errorMessage = null
                                 },
-                                label = { Text("วาง baanlink://... ข้อความ หรือ URL ไฟล์ข้อความ") },
-                                placeholder = { Text("เช่น baanlink://v1?... หรือ https://.../invite.txt") },
+                                label = { Text("วาง baanlink://v1?... หรือ baanlink://admin-v1?...") },
+                                placeholder = { Text("โค้ดเชิญสมาชิก, ลิงก์กู้คืนเจ้าบ้าน หรือ URL ไฟล์ .txt") },
                                 textStyle = MaterialTheme.typography.bodyLarge,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 modifier = Modifier
@@ -346,15 +342,11 @@ fun OnboardingScreen(
                                 enabled = !isJoiningRemote,
                                 onClick = {
                                     val cleanNick = nickname.trim()
-                                    if (cleanNick.isEmpty()) {
-                                        errorMessage = "กรุณาใส่ชื่อของคุณ"
-                                    } else {
-                                        errorMessage = null
-                                        isJoiningRemote = true
-                                        onJoinFamily(manualInviteCode, cleanNick) { err ->
-                                            isJoiningRemote = false
-                                            errorMessage = err
-                                        }
+                                    errorMessage = null
+                                    isJoiningRemote = true
+                                    onJoinFamily(manualInviteCode, cleanNick) { err ->
+                                        isJoiningRemote = false
+                                        errorMessage = err
                                     }
                                 },
                                 modifier = Modifier
@@ -363,7 +355,7 @@ fun OnboardingScreen(
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 Text(
-                                    text = if (isJoiningRemote) "กำลังอ่านโค้ดจากลิงก์..." else "เข้าร่วมวง",
+                                    text = if (isJoiningRemote) "กำลังตรวจสอบโค้ด..." else "เข้าร่วมวง / กู้คืนสิทธิ์เจ้าบ้าน",
                                     fontWeight = FontWeight.Bold
                                 )
                             }

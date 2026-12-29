@@ -176,6 +176,8 @@ fun HomeScreen(
     onRenameFamily: (String) -> Unit,
     onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
+    onRestoreAdminByInput: (String, (String?) -> Unit) -> Unit,
+    onRestoreLegacyAdmin: () -> Boolean,
     onRotateFamilyKey: () -> Unit,
     onRequestPermissions: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
@@ -805,6 +807,8 @@ fun HomeScreen(
             onRenameFamily = onRenameFamily,
             onUpdateMyIcon = onUpdateMyIcon,
             onClaimAdmin = onClaimAdmin,
+            onRestoreAdminByInput = onRestoreAdminByInput,
+            onRestoreLegacyAdmin = onRestoreLegacyAdmin,
             onRotateFamilyKey = onRotateFamilyKey,
             onSelectDirectChat = { deviceId ->
                 onSelectChannel(deviceId)

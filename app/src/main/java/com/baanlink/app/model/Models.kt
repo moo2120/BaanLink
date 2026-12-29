@@ -53,6 +53,8 @@ data class FamilyConfig(
     val nickname: String,
     val avatarIcon: String = "",
     val adminDeviceId: String,
+    val adminSecretBase64: String = "",
+    val adminSecretHash: String = "",
     val nostrPrivKeyHex: String,
     val relays: List<String>,
     val batterySaverMode: Boolean,
@@ -105,6 +107,7 @@ data class FamilyPacket(
     val senderId: String,
     val senderName: String,
     val senderIcon: String? = null,
+    val adminSecretHash: String? = null,
     val targetId: String? = null,
     val targetName: String? = null,
     val type: PacketType,
@@ -132,6 +135,7 @@ data class FamilyPacket(
         obj.put("sid", senderId)
         obj.put("sn", senderName)
         senderIcon?.let { obj.put("si", it) }
+        adminSecretHash?.let { obj.put("ah", it) }
         targetId?.let { obj.put("tid", it) }
         targetName?.let { obj.put("tn", it) }
         obj.put("ty", type.name)
@@ -158,6 +162,7 @@ data class FamilyPacket(
                 senderId = obj.getString("sid"),
                 senderName = obj.optString("sn", "สมาชิก"),
                 senderIcon = if (obj.has("si") && !obj.isNull("si")) obj.getString("si") else null,
+                adminSecretHash = if (obj.has("ah") && !obj.isNull("ah")) obj.getString("ah") else null,
                 targetId = if (obj.has("tid") && !obj.isNull("tid")) obj.getString("tid") else null,
                 targetName = if (obj.has("tn") && !obj.isNull("tn")) obj.getString("tn") else null,
                 type = PacketType.fromString(obj.optString("ty", "TEXT")),
