@@ -205,6 +205,9 @@ class FamilyCryptoAndProtocolTest {
 
         val helloWithIcon = MeshFrame.Hello("dev-mom-02", "แม่", "FLORIST")
         assertEquals(helloWithIcon, MeshFrame.fromJson(helloWithIcon.toJson()))
+
+        val helloWithAdminHash = MeshFrame.Hello("dev-host-01", "พ่อ", "HOME", "0123456789abcdef0123456789abcdef")
+        assertEquals(helloWithAdminHash, MeshFrame.fromJson(helloWithAdminHash.toJson()))
     }
 
     @Test

@@ -164,8 +164,6 @@ class MainActivity : ComponentActivity() {
                         onRenameFamily = viewModel::renameFamilyAsAdmin,
                         onUpdateMyIcon = viewModel::updateMyAvatarIcon,
                         onClaimAdmin = viewModel::claimAdminForLegacyGroup,
-                        onRestoreAdminByInput = viewModel::restoreAdminByInput,
-                        onRestoreLegacyAdmin = viewModel::restoreLegacyHostAdmin,
                         onRotateFamilyKey = viewModel::rotateFamilyKeyAsAdmin,
                         onRequestPermissions = {
                             permissionLauncher.launch(requiredRuntimePermissions().toTypedArray())

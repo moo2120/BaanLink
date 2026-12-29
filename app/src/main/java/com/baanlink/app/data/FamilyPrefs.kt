@@ -101,66 +101,14 @@ class FamilyPrefs(context: Context) {
     }
 
     /**
-     * Promotes an already-joined device in-place back to Host Admin after verifying
-     * a matching Admin Recovery URI (`baanlink://admin-v1?...`), preserving local chat history.
-     */
-    fun promoteCurrentDeviceWithRecovery(
-        recovery: com.baanlink.app.crypto.FamilyAdminRecovery
-    ): Result<FamilyConfig> {
-        val cur = currentConfig ?: return Result.failure(IllegalStateException("ยังไม่ได้เข้าร่วมวงครอบครัว"))
-        if (recovery.groupId != cur.groupId) {
-            return Result.failure(IllegalArgumentException("รหัสกู้คืนเจ้าบ้านนี้เป็นของวงครอบครัวอื่น"))
-        }
-        if (cur.adminSecretHash.isNotBlank() && recovery.adminSecretHash != cur.adminSecretHash) {
-            return Result.failure(SecurityException("รหัสลับกู้คืนเจ้าบ้านไม่ตรงกับกลุ่มนี้"))
-        }
-        if (cur.adminDeviceId.isNotBlank() && recovery.adminDeviceId != cur.adminDeviceId) {
-            return Result.failure(SecurityException("รหัสเครื่องเจ้าบ้านในลิงก์ไม่ตรงกับกลุ่มนี้"))
-        }
-        prefs.edit()
-            .putString(KEY_DEVICE_ID, recovery.adminDeviceId)
-            .putString(KEY_ADMIN_DEVICE_ID, recovery.adminDeviceId)
-            .putString(KEY_ADMIN_SECRET, recovery.adminSecretBase64)
-            .putString(KEY_ADMIN_SECRET_HASH, recovery.adminSecretHash)
-            .apply()
-        val updated = loadConfig()!!
-        _configFlow.value = updated
-        return Result.success(updated)
-    }
-
-    /**
-     * One-time migration recovery for legacy pre-v1.0.11 groups where no Admin Recovery Key existed yet
-     * (`adminSecretHash` is blank). Restores the original Host Admin deviceId and immediately seals
-     * the group with a fresh 256-bit cryptographic adminSecret + adminSecretHash.
-     */
-    fun restoreLegacyHostAdmin(): FamilyConfig? {
-        val cur = currentConfig ?: return null
-        if (cur.isAdmin) return cur
-        if (cur.adminSecretHash.isNotBlank()) return null
-        val targetAdminId = cur.adminDeviceId.ifBlank { cur.deviceId }
-        val newSecret = FamilyCrypto.generateAdminSecretBase64()
-        val newHash = FamilyCrypto.deriveAdminSecretHash(newSecret)
-        prefs.edit()
-            .putString(KEY_DEVICE_ID, targetAdminId)
-            .putString(KEY_ADMIN_DEVICE_ID, targetAdminId)
-            .putString(KEY_ADMIN_SECRET, newSecret)
-            .putString(KEY_ADMIN_SECRET_HASH, newHash)
-            .apply()
-        val updated = loadConfig()
-        _configFlow.value = updated
-        return updated
-    }
-
-    /**
      * Permanently locks a member phone onto the Host Admin's cryptographic secret hash
-     * once synced from the authenticated Host Admin, disabling legacy fallback recovery forever.
+     * once synced from the authenticated Host Admin via Hello / PRESENCE / PROFILE_UPDATE.
      */
     fun applyRemoteAdminSecretHash(hash: String): Boolean {
         val clean = hash.trim()
         if (clean.isEmpty()) return false
         val cur = currentConfig ?: return false
         if (cur.adminSecretHash == clean) return false
-        // Only lock if not yet locked (or if we are not admin and host rotated)
         if (cur.isAdmin) return false
         prefs.edit().putString(KEY_ADMIN_SECRET_HASH, clean).apply()
         _configFlow.value = loadConfig()

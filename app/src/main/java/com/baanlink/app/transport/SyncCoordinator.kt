@@ -533,7 +533,12 @@ class SyncCoordinator(
     fun updateMyAvatarIcon(iconKey: String) {
         val updated = prefs.setAvatarIcon(iconKey) ?: return
         scope.launch {
-            val hello = MeshFrame.Hello(updated.deviceId, updated.nickname, updated.avatarIcon)
+            val hello = MeshFrame.Hello(
+                deviceId = updated.deviceId,
+                nickname = updated.nickname,
+                avatarIcon = updated.avatarIcon,
+                adminSecretHash = if (updated.isAdmin) updated.adminSecretHash else ""
+            )
             nearbyMesh.broadcastFrame(hello)
             bleMesh.broadcastFrame(hello)
 
@@ -578,7 +583,12 @@ class SyncCoordinator(
         val cfg = prefs.currentConfig ?: return
         if (!cfg.isAdmin || cfg.adminSecretHash.isBlank()) return
         scope.launch {
-            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname, cfg.avatarIcon)
+            val hello = MeshFrame.Hello(
+                deviceId = cfg.deviceId,
+                nickname = cfg.nickname,
+                avatarIcon = cfg.avatarIcon,
+                adminSecretHash = cfg.adminSecretHash
+            )
             nearbyMesh.broadcastFrame(hello)
             bleMesh.broadcastFrame(hello)
 
@@ -671,7 +681,12 @@ class SyncCoordinator(
     private fun handleLocalPeerConnected(endpointId: String, isBle: Boolean) {
         val cfg = prefs.currentConfig ?: return
         scope.launch {
-            val hello = MeshFrame.Hello(cfg.deviceId, cfg.nickname, cfg.avatarIcon)
+            val hello = MeshFrame.Hello(
+                deviceId = cfg.deviceId,
+                nickname = cfg.nickname,
+                avatarIcon = cfg.avatarIcon,
+                adminSecretHash = if (cfg.isAdmin) cfg.adminSecretHash else ""
+            )
             val inv = MeshFrame.Inventory(db.getRecentInventoryItems(cfg.groupId))
             if (isBle) {
                 bleMesh.sendFrame(endpointId, hello)
@@ -697,6 +712,12 @@ class SyncCoordinator(
             when (frame) {
                 is MeshFrame.Hello -> {
                     if (frame.deviceId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, frame.deviceId)) {
+                        if (frame.adminSecretHash.isNotBlank() &&
+                            cfg.adminDeviceId.isNotBlank() &&
+                            frame.deviceId == cfg.adminDeviceId
+                        ) {
+                            prefs.applyRemoteAdminSecretHash(frame.adminSecretHash)
+                        }
                         db.upsertMember(
                             groupId = cfg.groupId,
                             deviceId = frame.deviceId,
@@ -863,6 +884,16 @@ class SyncCoordinator(
     ) {
         val packet = FamilyCrypto.decryptPacket(envelope, cfg.familyKeyBase64) ?: return
         if (packet.groupId != cfg.groupId) return
+
+        // Continuously lock member phones onto the authenticated Host Admin's public secret hash
+        // via any signed control or PRESENCE packet from adminDeviceId.
+        val incomingAdminHash = packet.adminSecretHash
+        if (!incomingAdminHash.isNullOrBlank() &&
+            cfg.adminDeviceId.isNotBlank() &&
+            packet.senderId == cfg.adminDeviceId
+        ) {
+            prefs.applyRemoteAdminSecretHash(incomingAdminHash)
+        }
 
         // Hard loop-breaker: any non-presence messageId already processed in this session is dropped immediately
         if (packet.type != PacketType.PRESENCE && !markPacketIdSeen(packet.messageId)) {
@@ -1075,6 +1106,7 @@ class SyncCoordinator(
             senderId = cfg.deviceId,
             senderName = cfg.nickname,
             senderIcon = cfg.avatarIcon,
+            adminSecretHash = cfg.adminSecretHash.takeIf { cfg.isAdmin && it.isNotBlank() },
             type = PacketType.PRESENCE,
             timestampMs = now
         )

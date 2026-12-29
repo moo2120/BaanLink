@@ -303,7 +303,12 @@ data class InventoryItem(
 }
 
 sealed class MeshFrame {
-    data class Hello(val deviceId: String, val nickname: String, val avatarIcon: String = "") : MeshFrame()
+    data class Hello(
+        val deviceId: String,
+        val nickname: String,
+        val avatarIcon: String = "",
+        val adminSecretHash: String = ""
+    ) : MeshFrame()
     data class Ping(val ts: Long = System.currentTimeMillis()) : MeshFrame()
     data class Inventory(val items: List<InventoryItem>) : MeshFrame()
     data class Request(val messageIds: List<String>) : MeshFrame()
@@ -318,6 +323,7 @@ sealed class MeshFrame {
                 obj.put("did", deviceId)
                 obj.put("n", nickname)
                 if (avatarIcon.isNotBlank()) obj.put("ic", avatarIcon)
+                if (adminSecretHash.isNotBlank()) obj.put("ah", adminSecretHash)
             }
             is Ping -> {
                 obj.put("f", "PING")
@@ -353,7 +359,8 @@ sealed class MeshFrame {
                     "HELLO" -> Hello(
                         deviceId = obj.getString("did"),
                         nickname = obj.optString("n", "สมาชิก"),
-                        avatarIcon = obj.optString("ic", "")
+                        avatarIcon = obj.optString("ic", ""),
+                        adminSecretHash = obj.optString("ah", "")
                     )
                     "PING" -> Ping(ts = obj.optLong("ts", System.currentTimeMillis()))
                     "INV" -> {
