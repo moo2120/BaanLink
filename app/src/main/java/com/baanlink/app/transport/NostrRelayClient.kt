@@ -42,7 +42,8 @@ class NostrRelayClient(
     private val scope: CoroutineScope,
     private val onEncryptedEnvelopeReceived: (envelope: String, eventId: String) -> Unit,
     private val onEventPublishedAck: (messageId: String) -> Unit,
-    private val onAnyRelayConnected: () -> Unit
+    private val onAnyRelayConnected: () -> Unit,
+    private val isMessageAlreadyKnown: (messageId: String) -> Boolean = { false }
 ) {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -54,6 +55,11 @@ class NostrRelayClient(
         .build()
 
     private val poolLock = Any()
+    private val seenEventLock = Any()
+    private val seenEventIds = object : LinkedHashMap<String, Boolean>(MAX_SEEN_EVENT_IDS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_SEEN_EVENT_IDS
+    }
     private val sockets = ConcurrentHashMap<String, WebSocket>()
     private val reconnectJobs = ConcurrentHashMap<String, Job>()
     private val eventIdToMessageId = ConcurrentHashMap<String, String>()
@@ -142,6 +148,10 @@ class NostrRelayClient(
 
         val orderedPool = (config.relays + FamilyPrefs.BACKUP_RELAYS).distinct()
         relayPool = orderedPool
+        eventIdToMessageId.clear()
+        synchronized(seenEventLock) {
+            seenEventIds.clear()
+        }
         statusMap.clear()
         activeUrls.clear()
         failureCounts.clear()
@@ -188,6 +198,10 @@ class NostrRelayClient(
         activeUrls.clear()
         failureCounts.clear()
         cooldownUntilMs.clear()
+        eventIdToMessageId.clear()
+        synchronized(seenEventLock) {
+            seenEventIds.clear()
+        }
         statusMap.clear()
         emitStatuses()
     }
@@ -241,7 +255,14 @@ class NostrRelayClient(
             return false
         }
 
-        eventIdToMessageId[event.id] = messageId
+        // Pre-mark our own event ID so echoing it back from 3 relays costs 0 Schnorr verifications
+        markEventIdSeenIfNew(event.id)
+        if (!messageId.startsWith("presence_") && !messageId.startsWith("ptt_burst_")) {
+            if (eventIdToMessageId.size > MAX_PENDING_ACKS) {
+                eventIdToMessageId.clear()
+            }
+            eventIdToMessageId[event.id] = messageId
+        }
         val frame = JSONArray().apply {
             put("EVENT")
             put(event.toJsonObject())
@@ -280,7 +301,7 @@ class NostrRelayClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleRelayMessage(text)
+                handleRelayMessage(url, config, webSocket, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -383,7 +404,47 @@ class NostrRelayClient(
         webSocket.send(req)
     }
 
-    private fun handleRelayMessage(raw: String) {
+    private fun markEventIdSeenIfNew(eventId: String): Boolean {
+        if (eventId.isBlank()) return false
+        synchronized(seenEventLock) {
+            if (seenEventIds.containsKey(eventId)) return false
+            seenEventIds[eventId] = true
+            return true
+        }
+    }
+
+    private fun demoteIncompatibleRelay(url: String, config: FamilyConfig, webSocket: WebSocket, reason: String) {
+        if (!running || !activeUrls.contains(url)) return
+        sockets.remove(url, webSocket)
+        try {
+            webSocket.close(1000, "Incompatible relay policy")
+        } catch (_: Exception) {
+        }
+        val promoted = synchronized(poolLock) {
+            if (!activeUrls.contains(url)) return@synchronized false
+            activeUrls.remove(url)
+            reconnectJobs.remove(url)?.cancel()
+            cooldownUntilMs[url] = System.currentTimeMillis() + INCOMPATIBLE_RELAY_COOLDOWN_MS
+            updateStatus(url, connected = false, error = reason, isStandby = true)
+
+            val candidate = findNextHealthyStandbyLocked()
+            if (candidate != null) {
+                activeUrls.add(candidate)
+                failureCounts[candidate] = 0
+                updateStatus(candidate, connected = false, error = "กำลังเชื่อมต่อ (สำรอง)...", isStandby = false)
+                Log.i(TAG, "Relay policy failover: demoted $url ($reason) -> promoted backup $candidate")
+                connectRelay(candidate, config, attempt = 0)
+                true
+            } else {
+                false
+            }
+        }
+        if (!promoted) {
+            updateStatus(url, connected = false, error = reason, isStandby = true)
+        }
+    }
+
+    private fun handleRelayMessage(url: String, config: FamilyConfig, webSocket: WebSocket, raw: String) {
         try {
             val arr = JSONArray(raw)
             if (arr.length() < 2) return
@@ -391,8 +452,21 @@ class NostrRelayClient(
                 "EVENT" -> {
                     if (arr.length() < 3) return
                     val eventObj = arr.getJSONObject(2)
+                    val eventId = eventObj.optString("id", "")
+                    // O(1) dedup across our 3 relays BEFORE running expensive Schnorr signature verification
+                    if (!markEventIdSeenIfNew(eventId)) return
+                    val content = eventObj.optString("content", "")
+                    if (!content.startsWith("BL1:") && !content.startsWith("BLP1:")) return
                     val event = NostrEvent.fromJsonObject(eventObj) ?: return
                     if (event.kind != NOSTR_EVENT_KIND) return
+                    val dTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1)
+                    if (dTag != null &&
+                        !dTag.startsWith("presence_") &&
+                        !dTag.startsWith("ptt_burst_") &&
+                        isMessageAlreadyKnown(dTag)
+                    ) {
+                        return
+                    }
                     if (!NostrCrypto.verifyEvent(event)) return
                     onEncryptedEnvelopeReceived(event.content, event.id)
                 }
@@ -405,8 +479,18 @@ class NostrRelayClient(
                             if (msgId != null) {
                                 onEventPublishedAck(msgId)
                             }
+                        } else {
+                            val msg = if (arr.length() >= 4) arr.optString(3, "") else ""
+                            if (msg.contains("auth-required", ignoreCase = true) ||
+                                msg.contains("restricted", ignoreCase = true)
+                            ) {
+                                demoteIncompatibleRelay(url, config, webSocket, "ต้องยืนยันตัวตน (สลับสำรองแล้ว)")
+                            }
                         }
                     }
+                }
+                "AUTH" -> {
+                    demoteIncompatibleRelay(url, config, webSocket, "ต้องยืนยันตัวตน (สลับสำรองแล้ว)")
                 }
             }
         } catch (_: Exception) {
@@ -451,6 +535,9 @@ class NostrRelayClient(
         const val MAX_ACTIVE_RELAYS = 3
         private const val FAILURES_BEFORE_FAILOVER = 2
         private const val RELAY_COOLDOWN_MS = 10L * 60_000L // 10 min before retrying a failed relay
+        private const val INCOMPATIBLE_RELAY_COOLDOWN_MS = 60L * 60_000L // 60 min for NIP-42 AUTH relays
         private const val SUBSCRIPTION_LOOKBACK_SEC = 72L * 3600L // 72 hours
+        private const val MAX_SEEN_EVENT_IDS = 4096
+        private const val MAX_PENDING_ACKS = 500
     }
 }

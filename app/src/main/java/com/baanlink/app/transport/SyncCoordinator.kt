@@ -23,6 +23,7 @@ import com.baanlink.app.model.StoredMessage
 import com.baanlink.app.service.OemPowerHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
@@ -54,6 +55,22 @@ class SyncCoordinator(
     val db: MessageDatabase
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Bound incoming packet/crypto/SQLite concurrency to 2 workers so bursts never saturate 64 IO threads
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val packetDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    private val seenPacketLock = Any()
+    private val seenPacketIds = object : LinkedHashMap<String, Boolean>(MAX_SEEN_PACKET_IDS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_SEEN_PACKET_IDS
+    }
+
+    private var nostrConnectSyncJob: Job? = null
+    @Volatile
+    private var lastNostrConnectSyncMs: Long = 0L
+    @Volatile
+    private var lastPresencePublishMs: Long = 0L
 
     private val _incomingSosAlerts = MutableSharedFlow<FamilyPacket>(extraBufferCapacity = 8)
     val incomingSosAlerts: SharedFlow<FamilyPacket> = _incomingSosAlerts.asSharedFlow()
@@ -96,7 +113,8 @@ class SyncCoordinator(
         scope = scope,
         onEncryptedEnvelopeReceived = ::handleNostrEnvelope,
         onEventPublishedAck = ::handleNostrPublishedAck,
-        onAnyRelayConnected = ::onNostrConnected
+        onAnyRelayConnected = ::onNostrConnected,
+        isMessageAlreadyKnown = ::isKnownMessageId
     )
 
     private data class IncomingPttEvent(
@@ -261,12 +279,45 @@ class SyncCoordinator(
         }
     }
 
+    private fun isKnownMessageId(messageId: String): Boolean {
+        if (messageId.isBlank() || messageId.startsWith("presence_") || messageId.startsWith("ptt_burst_")) {
+            return false
+        }
+        if (hasSeenPacketId(messageId)) return true
+        val existsInDb = db.hasMessage(messageId)
+        if (existsInDb) {
+            markPacketIdSeen(messageId)
+        }
+        return existsInDb
+    }
+
+    private fun hasSeenPacketId(messageId: String): Boolean {
+        if (messageId.isBlank() || messageId.startsWith("presence_")) return false
+        synchronized(seenPacketLock) {
+            return seenPacketIds.containsKey(messageId)
+        }
+    }
+
+    private fun markPacketIdSeen(messageId: String): Boolean {
+        if (messageId.isBlank() || messageId.startsWith("presence_")) return true
+        synchronized(seenPacketLock) {
+            if (seenPacketIds.containsKey(messageId)) return false
+            seenPacketIds[messageId] = true
+            return true
+        }
+    }
+
     fun startIfConfigured(forceRestart: Boolean = false) {
         val cfg = prefs.currentConfig ?: return
         if (!forceRestart && startedGroupId == cfg.groupId) {
             bleMesh.ensureHealthy()
             nostrClient.ensureConnected()
             return
+        }
+        if (startedGroupId != cfg.groupId) {
+            synchronized(seenPacketLock) {
+                seenPacketIds.clear()
+            }
         }
         startedGroupId = cfg.groupId
         db.refresh(cfg.groupId)
@@ -286,6 +337,8 @@ class SyncCoordinator(
     fun stop() {
         startedGroupId = null
         backgroundPauseJob?.cancel()
+        nostrConnectSyncJob?.cancel()
+        nostrConnectSyncJob = null
         presenceLoopJob?.cancel()
         presenceLoopJob = null
         btAudioCoex.stop()
@@ -342,6 +395,7 @@ class SyncCoordinator(
             val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
 
             if (type != PacketType.PRESENCE) {
+                markPacketIdSeen(packet.messageId)
                 db.upsertMessage(
                     packet = packet,
                     encryptedEnvelope = envelope,
@@ -403,6 +457,7 @@ class SyncCoordinator(
             )
             val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
 
+            markPacketIdSeen(packet.messageId)
             db.upsertMessage(
                 packet = packet,
                 encryptedEnvelope = envelope,
@@ -451,6 +506,7 @@ class SyncCoordinator(
                 ttl = FamilyPacket.DEFAULT_TTL
             )
             val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+            markPacketIdSeen(packet.messageId)
             db.upsertMessage(
                 packet = packet,
                 encryptedEnvelope = envelope,
@@ -492,6 +548,7 @@ class SyncCoordinator(
                 ttl = FamilyPacket.DEFAULT_TTL
             )
             val envelope = FamilyCrypto.encryptPacket(packet, updated.familyKeyBase64)
+            markPacketIdSeen(packet.messageId)
             db.upsertMessage(
                 packet = packet,
                 encryptedEnvelope = envelope,
@@ -586,7 +643,11 @@ class SyncCoordinator(
             incomingPttChannel.trySend(IncomingPttEvent(cfg, frame.envelope, fromEndpointId, isBle))
             return
         }
-        scope.launch {
+        // O(1) fast-drop for already-seen EncryptedPackets before coroutine dispatch or AES decryption
+        if (frame is MeshFrame.EncryptedPacket && hasSeenPacketId(frame.messageId)) {
+            return
+        }
+        scope.launch(packetDispatcher) {
             when (frame) {
                 is MeshFrame.Hello -> {
                     if (frame.deviceId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, frame.deviceId)) {
@@ -606,17 +667,15 @@ class SyncCoordinator(
                 is MeshFrame.Ping -> Unit
                 is MeshFrame.Inventory -> {
                     val inForeground = _isAppInForeground.value
-                    val missing = frame.items
-                        .filter { !db.hasMessage(it.messageId) }
-                        .filter { item ->
-                            if (inForeground) true
-                            else item.type == PacketType.SOS ||
-                                item.type == PacketType.MEMBER_REMOVED ||
-                                item.type == PacketType.CLEAR_CHAT ||
-                                item.type == PacketType.GROUP_RENAMED ||
-                                item.type == PacketType.PROFILE_UPDATE
-                        }
-                        .map { it.messageId }
+                    val candidateItems = frame.items.filter { item ->
+                        if (inForeground) true
+                        else item.type == PacketType.SOS ||
+                            item.type == PacketType.MEMBER_REMOVED ||
+                            item.type == PacketType.CLEAR_CHAT ||
+                            item.type == PacketType.GROUP_RENAMED ||
+                            item.type == PacketType.PROFILE_UPDATE
+                    }
+                    val missing = db.findMissingMessageIds(candidateItems.map { it.messageId })
                     if (missing.isNotEmpty()) {
                         val req = MeshFrame.Request(missing)
                         if (isBle) bleMesh.sendFrame(fromEndpointId, req)
@@ -704,12 +763,12 @@ class SyncCoordinator(
     private fun handleNostrEnvelope(envelope: String, @Suppress("UNUSED_PARAMETER") eventId: String) {
         val cfg = prefs.currentConfig ?: return
         if (envelope.startsWith("BLP1:")) {
-            scope.launch {
+            scope.launch(packetDispatcher) {
                 handleIncomingNostrPttBurst(cfg, envelope)
             }
             return
         }
-        scope.launch {
+        scope.launch(packetDispatcher) {
             handleIncomingEncryptedPacket(
                 cfg = cfg,
                 envelope = envelope,
@@ -759,6 +818,11 @@ class SyncCoordinator(
         val packet = FamilyCrypto.decryptPacket(envelope, cfg.familyKeyBase64) ?: return
         if (packet.groupId != cfg.groupId) return
 
+        // Hard loop-breaker: any non-presence messageId already processed in this session is dropped immediately
+        if (packet.type != PacketType.PRESENCE && !markPacketIdSeen(packet.messageId)) {
+            return
+        }
+
         // Handle signed Admin member removal command
         if (packet.type == PacketType.MEMBER_REMOVED) {
             val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
@@ -787,6 +851,7 @@ class SyncCoordinator(
         if (packet.type == PacketType.CLEAR_CHAT) {
             val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
             if (!authorized) return
+            val prevCutoff = db.getClearCutoff(cfg.groupId)
             val isNewClear = db.upsertMessage(
                 packet = packet,
                 encryptedEnvelope = envelope,
@@ -795,12 +860,15 @@ class SyncCoordinator(
                 syncedBle = fromBlePeer != null,
                 syncedNostr = fromGncEndpoint == null && fromBlePeer == null
             )
-            db.clearAllMessagesUpTo(
-                groupId = cfg.groupId,
-                cutoffMs = packet.timestampMs,
-                keepControlMessageId = packet.messageId
-            )
-            if (!isNewClear) return
+            if (packet.timestampMs > prevCutoff) {
+                db.clearAllMessagesUpTo(
+                    groupId = cfg.groupId,
+                    cutoffMs = packet.timestampMs,
+                    keepControlMessageId = packet.messageId
+                )
+            }
+            // Never re-broadcast already-known or superseded CLEAR_CHAT packets
+            if (!isNewClear || packet.timestampMs < prevCutoff) return
         }
 
         // Handle signed Admin live group rename (zero cold start)
@@ -907,12 +975,21 @@ class SyncCoordinator(
 
     private fun onNostrConnected() {
         val cfg = prefs.currentConfig ?: return
-        scope.launch {
+        val now = System.currentTimeMillis()
+        // Coalesce simultaneous opens across up to 3 relays into a single sync pass
+        if (nostrConnectSyncJob?.isActive == true || (now - lastNostrConnectSyncMs) < NOSTR_CONNECT_SYNC_DEBOUNCE_MS) {
+            return
+        }
+        lastNostrConnectSyncMs = now
+        nostrConnectSyncJob = scope.launch(packetDispatcher) {
+            delay(800L)
+            if (!nostrClient.hasConnectedRelay) return@launch
             publishNostrPresenceNow(cfg)
 
             val pending = db.getPendingNostrMessages(
                 groupId = cfg.groupId,
-                includeHeavyMedia = _isAppInForeground.value
+                includeHeavyMedia = _isAppInForeground.value,
+                limit = 25
             )
             for (msg in pending) {
                 if (!nostrClient.hasConnectedRelay) break
@@ -933,8 +1010,11 @@ class SyncCoordinator(
         }
     }
 
-    private fun publishNostrPresenceNow(cfg: FamilyConfig) {
+    private fun publishNostrPresenceNow(cfg: FamilyConfig, force: Boolean = false) {
         if (!nostrClient.hasConnectedRelay) return
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastPresencePublishMs) < PRESENCE_PUBLISH_MIN_INTERVAL_MS) return
+        lastPresencePublishMs = now
         // NIP-78 replaceable event keyed by stable deviceId so relays keep only 1 latest heartbeat per device
         val presencePacket = FamilyPacket(
             messageId = "presence_${cfg.deviceId}",
@@ -943,7 +1023,7 @@ class SyncCoordinator(
             senderName = cfg.nickname,
             senderIcon = cfg.avatarIcon,
             type = PacketType.PRESENCE,
-            timestampMs = System.currentTimeMillis()
+            timestampMs = now
         )
         val presenceEnv = FamilyCrypto.encryptPacket(presencePacket, cfg.familyKeyBase64)
         nostrClient.publishEncryptedEnvelope(presencePacket.messageId, presenceEnv)
@@ -1022,5 +1102,8 @@ class SyncCoordinator(
     companion object {
         private const val NOSTR_ONLINE_WINDOW_MS = 8 * 60_000L
         private const val INTERNET_PTT_MAX_AGE_MS = 45_000L
+        private const val NOSTR_CONNECT_SYNC_DEBOUNCE_MS = 15_000L
+        private const val PRESENCE_PUBLISH_MIN_INTERVAL_MS = 30_000L
+        private const val MAX_SEEN_PACKET_IDS = 4096
     }
 }

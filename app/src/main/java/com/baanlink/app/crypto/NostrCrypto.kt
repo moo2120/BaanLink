@@ -75,6 +75,8 @@ object NostrCrypto {
     private val SQRT_EXP = P.add(BigInteger.ONE).shiftRight(2) // (P + 1) / 4
 
     private val secureRandom = SecureRandom()
+    private val pubKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val privPointCache = java.util.concurrent.ConcurrentHashMap<String, ECPoint>()
 
     data class ECPoint(val x: BigInteger, val y: BigInteger) {
         val isEvenY: Boolean get() = !y.testBit(0)
@@ -92,10 +94,22 @@ object NostrCrypto {
     }
 
     fun getPublicKeyHex(privKeyHex: String): String {
-        val d = BigInteger(1, privKeyHex.hexToBytes())
+        val key = privKeyHex.trim().lowercase()
+        pubKeyCache[key]?.let { return it }
+        val p = getPublicKeyPoint(key)
+        val hex = bigIntTo32Bytes(p.x).toHex()
+        if (pubKeyCache.size < 32) pubKeyCache[key] = hex
+        return hex
+    }
+
+    private fun getPublicKeyPoint(privKeyHex: String): ECPoint {
+        val key = privKeyHex.trim().lowercase()
+        privPointCache[key]?.let { return it }
+        val d = BigInteger(1, key.hexToBytes())
         require(d > BigInteger.ZERO && d < N) { "Invalid secp256k1 private key" }
         val p = pointMul(G, d) ?: error("Invalid public key point")
-        return bigIntTo32Bytes(p.x).toHex()
+        if (privPointCache.size < 32) privPointCache[key] = p
+        return p
     }
 
     /**
@@ -108,7 +122,7 @@ object NostrCrypto {
         val dPrime = BigInteger(1, privKey32)
         require(dPrime > BigInteger.ZERO && dPrime < N) { "Private key out of range" }
 
-        val p = pointMul(G, dPrime) ?: error("Point multiplication failed")
+        val p = getPublicKeyPoint(privKey32.toHex())
         val d = if (p.isEvenY) dPrime else N.subtract(dPrime)
 
         val aux = auxRand32 ?: ByteArray(32).also { secureRandom.nextBytes(it) }

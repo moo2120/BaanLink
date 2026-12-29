@@ -216,6 +216,20 @@ class FamilyCryptoAndProtocolTest {
         val combined = (primaries + backups).distinct()
         assertEquals(primaries.size + backups.size, combined.size)
         assertTrue(combined.all { it.startsWith("wss://") })
+        assertFalse(combined.any { it.contains("offchain.pub") || it.contains("nostr.bitcoiner.social") })
+    }
+
+    @Test
+    fun controlPacketClassificationProtectsSyncLoopPrevention() {
+        assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.CLEAR_CHAT))
+        assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.PROFILE_UPDATE))
+        assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.GROUP_RENAMED))
+        assertTrue(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.MEMBER_REMOVED))
+        assertFalse(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.TEXT))
+        assertFalse(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.SOS))
+        assertFalse(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.SAFE))
+        assertFalse(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.IMAGE))
+        assertFalse(com.baanlink.app.data.MessageDatabase.isControlType(PacketType.VOICE))
     }
 
     @Test

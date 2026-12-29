@@ -24,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -90,7 +91,7 @@ class MeshForegroundService : Service() {
                         relays.count { it.connected },
                         bgMode
                     )
-                }.collect { (nearbyCount, connectedRelays, bgMode) ->
+                }.distinctUntilChanged().collect { (nearbyCount, connectedRelays, bgMode) ->
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(
                         STATUS_NOTIFICATION_ID,

@@ -54,5 +54,16 @@ class NostrCryptoTest {
         // Tampering with content must invalidate signature/id verification
         val tampered = event.copy(content = "BL1:tampered")
         assertFalse(NostrCrypto.verifyEvent(tampered))
+
+        // Cached pubkey derivation must stay deterministic across repeated signs
+        val event2 = NostrCrypto.createSignedEvent(
+            privKeyHex = priv,
+            kind = 30078,
+            tags = listOf(listOf("d", "msg-124"), listOf("t", "bl_familytest")),
+            content = "BL1:second",
+            createdAtSec = 1735200001L
+        )
+        assertEquals(event.pubkey, event2.pubkey)
+        assertTrue(NostrCrypto.verifyEvent(event2))
     }
 }

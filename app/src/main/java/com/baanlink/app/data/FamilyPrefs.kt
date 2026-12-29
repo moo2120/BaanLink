@@ -316,16 +316,16 @@ class FamilyPrefs(context: Context) {
         )
 
         /**
-         * Live-verified open-policy backup relays (pay=False, auth=False, maxLen >= 128KB).
+         * Live-verified open-policy backup relays (no NIP-42 AUTH, no payment, clean EOSE on kind 30078).
          * Kept in zero-battery STANDBY until a primary relay fails while internet is online,
          * and ordered identically on every phone so sender & receiver fail over to the same relay.
          */
         val BACKUP_RELAYS = listOf(
             "wss://relay.snort.social",
-            "wss://nostr.mom",
-            "wss://offchain.pub",
-            "wss://nostr.bitcoiner.social",
-            "wss://nostr.oxtr.dev"
+            "wss://nostr.oxtr.dev",
+            "wss://relay.nostr.wirednet.jp",
+            "wss://relay.nostr.net",
+            "wss://relay.noswhere.com"
         )
     }
 }

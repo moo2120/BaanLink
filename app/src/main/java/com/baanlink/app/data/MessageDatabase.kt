@@ -14,11 +14,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Offline-first SQLite message, family member (with custom avatar icons), revoked-member & clear-chat store (DB v5).
+ * Offline-first SQLite message, family member (with custom avatar icons), revoked-member & clear-chat store (DB v6).
+ * Preserves control packets (CLEAR_CHAT, PROFILE_UPDATE, GROUP_RENAMED, MEMBER_REMOVED) across chat clears
+ * and pruning so previously processed control packets can NEVER resurrect into a re-broadcast storm.
  */
 class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    init {
+        try {
+            setWriteAheadLoggingEnabled(true)
+        } catch (_: Exception) {
+        }
+    }
+
     private val lock = Any()
+    private val memberWriteCache = HashMap<String, Triple<String, String, Long>>()
     private val _messagesFlow = MutableStateFlow<List<StoredMessage>>(emptyList())
     val messagesFlow: StateFlow<List<StoredMessage>> = _messagesFlow.asStateFlow()
 
@@ -39,7 +49,8 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 synced_ble INTEGER NOT NULL DEFAULT 0,
                 synced_nostr INTEGER NOT NULL DEFAULT 0,
                 timestamp_ms INTEGER NOT NULL,
-                received_at_ms INTEGER NOT NULL
+                received_at_ms INTEGER NOT NULL,
+                is_control INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -125,6 +136,24 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             } catch (_: Exception) {
             }
         }
+        if (oldVersion < 6) {
+            try {
+                db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN is_control INTEGER NOT NULL DEFAULT 0")
+            } catch (_: Exception) {
+            }
+            try {
+                db.execSQL(
+                    """
+                    UPDATE $TABLE_MESSAGES SET is_control = 1
+                    WHERE packet_json LIKE '%"ty":"CLEAR_CHAT"%'
+                       OR packet_json LIKE '%"ty":"MEMBER_REMOVED"%'
+                       OR packet_json LIKE '%"ty":"GROUP_RENAMED"%'
+                       OR packet_json LIKE '%"ty":"PROFILE_UPDATE"%'
+                    """.trimIndent()
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun refresh(groupId: String) {
@@ -161,6 +190,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             }
             writableDatabase.insertWithOnConflict(TABLE_REVOKED, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             writableDatabase.delete(TABLE_MEMBERS, "group_id = ? AND device_id = ?", arrayOf(groupId, deviceId))
+            memberWriteCache.remove("$groupId:$deviceId")
             _membersFlow.value = queryMembersForGroup(groupId)
         }
     }
@@ -174,16 +204,32 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         if (deviceId.isBlank()) return
         synchronized(lock) {
             if (isMemberRevoked(groupId, deviceId)) return
-            val effectiveIcon = avatarIcon ?: queryMemberIconLocked(groupId, deviceId)
+            val cleanName = nickname.ifBlank { "สมาชิก" }
+            val cacheKey = "$groupId:$deviceId"
+            val now = System.currentTimeMillis()
+            val cached = memberWriteCache[cacheKey]
+            val effectiveIcon = avatarIcon ?: cached?.second ?: queryMemberIconLocked(groupId, deviceId)
+            // Avoid redundant SQLite writes + StateFlow churn if identity is unchanged within 60s
+            if (cached != null &&
+                cached.first == cleanName &&
+                cached.second == effectiveIcon &&
+                (now - cached.third) < MEMBER_TOUCH_THROTTLE_MS
+            ) {
+                return
+            }
             val cv = ContentValues().apply {
                 put("device_id", deviceId)
                 put("group_id", groupId)
-                put("nickname", nickname.ifBlank { "สมาชิก" })
-                put("last_seen_ms", System.currentTimeMillis())
+                put("nickname", cleanName)
+                put("last_seen_ms", now)
                 put("avatar_icon", effectiveIcon)
             }
             writableDatabase.insertWithOnConflict(TABLE_MEMBERS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            _membersFlow.value = queryMembersForGroup(groupId)
+            val identityChanged = cached == null || cached.first != cleanName || cached.second != effectiveIcon
+            memberWriteCache[cacheKey] = Triple(cleanName, effectiveIcon, now)
+            if (identityChanged || _membersFlow.value.none { it.deviceId == deviceId }) {
+                _membersFlow.value = queryMembersForGroup(groupId)
+            }
         }
     }
 
@@ -217,16 +263,12 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 packet.type != PacketType.CLEAR_CHAT &&
                 packet.type != PacketType.GROUP_RENAMED
             ) {
-                val effectiveIcon = packet.senderIcon ?: queryMemberIconLocked(packet.groupId, packet.senderId)
-                val mcv = ContentValues().apply {
-                    put("device_id", packet.senderId)
-                    put("group_id", packet.groupId)
-                    put("nickname", packet.senderName.ifBlank { "สมาชิก" })
-                    put("last_seen_ms", System.currentTimeMillis())
-                    put("avatar_icon", effectiveIcon)
-                }
-                writableDatabase.insertWithOnConflict(TABLE_MEMBERS, null, mcv, SQLiteDatabase.CONFLICT_REPLACE)
-                _membersFlow.value = queryMembersForGroup(packet.groupId)
+                upsertMember(
+                    groupId = packet.groupId,
+                    deviceId = packet.senderId,
+                    nickname = packet.senderName,
+                    avatarIcon = packet.senderIcon
+                )
             }
 
             if (packet.type == PacketType.PRESENCE) {
@@ -234,10 +276,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             }
 
             // Prevent deleted pre-clear messages from ever resurrecting via Nostr/BLE/GNC sync
-            val isControlPacket = packet.type == PacketType.MEMBER_REMOVED ||
-                packet.type == PacketType.CLEAR_CHAT ||
-                packet.type == PacketType.GROUP_RENAMED ||
-                packet.type == PacketType.PROFILE_UPDATE
+            val isControlPacket = isControlType(packet.type)
             if (!isControlPacket) {
                 val cutoffMs = getClearCutoffLocked(packet.groupId)
                 if (cutoffMs > 0L && packet.timestampMs <= cutoffMs) {
@@ -269,7 +308,9 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                         put("synced_nostr", if (mergedNostr) 1 else 0)
                     }
                     db.update(TABLE_MESSAGES, cv, "message_id = ?", arrayOf(packet.messageId))
-                    _messagesFlow.value = queryMessagesForGroup(packet.groupId)
+                    if (!isControlPacket) {
+                        _messagesFlow.value = queryMessagesForGroup(packet.groupId)
+                    }
                 }
                 return false
             }
@@ -286,35 +327,81 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 put("synced_nostr", if (syncedNostr) 1 else 0)
                 put("timestamp_ms", packet.timestampMs)
                 put("received_at_ms", System.currentTimeMillis())
+                put("is_control", if (isControlPacket) 1 else 0)
             }
             db.insertWithOnConflict(TABLE_MESSAGES, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-            pruneOldMessages(db, packet.groupId)
-            _messagesFlow.value = queryMessagesForGroup(packet.groupId)
+            if (!isControlPacket) {
+                pruneOldMessages(db, packet.groupId)
+                _messagesFlow.value = queryMessagesForGroup(packet.groupId)
+            }
             return true
         }
     }
 
     fun markSyncedViaGnc(messageId: String, groupId: String) {
-        synchronized(lock) {
-            val cv = ContentValues().apply { put("synced_gnc", 1) }
-            writableDatabase.update(TABLE_MESSAGES, cv, "message_id = ?", arrayOf(messageId))
-            _messagesFlow.value = queryMessagesForGroup(groupId)
-        }
+        markSyncedColumn(messageId, groupId, "synced_gnc")
     }
 
     fun markSyncedViaBle(messageId: String, groupId: String) {
-        synchronized(lock) {
-            val cv = ContentValues().apply { put("synced_ble", 1) }
-            writableDatabase.update(TABLE_MESSAGES, cv, "message_id = ?", arrayOf(messageId))
-            _messagesFlow.value = queryMessagesForGroup(groupId)
-        }
+        markSyncedColumn(messageId, groupId, "synced_ble")
     }
 
     fun markSyncedViaNostr(messageId: String, groupId: String) {
+        markSyncedColumn(messageId, groupId, "synced_nostr")
+    }
+
+    private fun markSyncedColumn(messageId: String, groupId: String, column: String) {
         synchronized(lock) {
-            val cv = ContentValues().apply { put("synced_nostr", 1) }
-            writableDatabase.update(TABLE_MESSAGES, cv, "message_id = ?", arrayOf(messageId))
-            _messagesFlow.value = queryMessagesForGroup(groupId)
+            val cv = ContentValues().apply { put(column, 1) }
+            val updated = writableDatabase.update(
+                TABLE_MESSAGES,
+                cv,
+                "message_id = ? AND $column = 0",
+                arrayOf(messageId)
+            )
+            if (updated > 0 && !isControlRowLocked(messageId)) {
+                _messagesFlow.value = queryMessagesForGroup(groupId)
+            }
+        }
+    }
+
+    private fun isControlRowLocked(messageId: String): Boolean {
+        readableDatabase.query(
+            TABLE_MESSAGES,
+            arrayOf("is_control"),
+            "message_id = ?",
+            arrayOf(messageId),
+            null, null, null
+        ).use { c ->
+            return c.moveToFirst() && c.getInt(0) == 1
+        }
+    }
+
+    fun findMissingMessageIds(ids: List<String>): List<String> {
+        if (ids.isEmpty()) return emptyList()
+        synchronized(lock) {
+            val existing = HashSet<String>(ids.size)
+            for (batch in ids.chunked(100)) {
+                val placeholders = batch.joinToString(",") { "?" }
+                readableDatabase.query(
+                    TABLE_MESSAGES,
+                    arrayOf("message_id"),
+                    "message_id IN ($placeholders)",
+                    batch.toTypedArray(),
+                    null, null, null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        existing.add(c.getString(0))
+                    }
+                }
+            }
+            return ids.filter { !existing.contains(it) }
+        }
+    }
+
+    fun getClearCutoff(groupId: String): Long {
+        synchronized(lock) {
+            return getClearCutoffLocked(groupId)
         }
     }
 
@@ -407,15 +494,16 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
     }
 
     /**
-     * Deletes all chat messages (all types: text, image, voice, Safe, SOS, DM) up to [cutoffMs]
-     * while preserving family members, revoked list, and the CLEAR_CHAT control packet itself
-     * so offline peers receive the clear instruction when they reconnect.
+     * Deletes all visible chat messages (text, image, voice, Safe, SOS, DM) up to [cutoffMs]
+     * while ALWAYS preserving family members, revoked list, and ALL control packets
+     * (CLEAR_CHAT, PROFILE_UPDATE, GROUP_RENAMED, MEMBER_REMOVED) so historical control packets
+     * can never be deleted and resurrected into an infinite sync loop.
      */
     fun clearAllMessagesUpTo(
         groupId: String,
         cutoffMs: Long,
         keepControlMessageId: String? = null
-    ) {
+    ): Boolean {
         synchronized(lock) {
             val db = writableDatabase
             val prevCutoff = getClearCutoffLocked(groupId)
@@ -430,20 +518,23 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 cv,
                 SQLiteDatabase.CONFLICT_REPLACE
             )
-            if (keepControlMessageId != null) {
+            val deleted = if (keepControlMessageId != null) {
                 db.delete(
                     TABLE_MESSAGES,
-                    "group_id = ? AND timestamp_ms <= ? AND message_id != ?",
+                    "group_id = ? AND is_control = 0 AND timestamp_ms <= ? AND message_id != ?",
                     arrayOf(groupId, effectiveCutoff.toString(), keepControlMessageId)
                 )
             } else {
                 db.delete(
                     TABLE_MESSAGES,
-                    "group_id = ? AND timestamp_ms <= ?",
+                    "group_id = ? AND is_control = 0 AND timestamp_ms <= ?",
                     arrayOf(groupId, effectiveCutoff.toString())
                 )
             }
-            _messagesFlow.value = queryMessagesForGroup(groupId)
+            if (deleted > 0 || effectiveCutoff > prevCutoff) {
+                _messagesFlow.value = queryMessagesForGroup(groupId)
+            }
+            return effectiveCutoff > prevCutoff
         }
     }
 
@@ -465,6 +556,7 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             writableDatabase.delete(TABLE_MEMBERS, "group_id = ?", arrayOf(groupId))
             writableDatabase.delete(TABLE_REVOKED, "group_id = ?", arrayOf(groupId))
             writableDatabase.delete(TABLE_CLEAR_WATERMARKS, "group_id = ?", arrayOf(groupId))
+            memberWriteCache.keys.removeIf { it.startsWith("$groupId:") }
             _messagesFlow.value = emptyList()
             _membersFlow.value = emptyList()
         }
@@ -475,18 +567,14 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         readableDatabase.query(
             TABLE_MESSAGES,
             null,
-            "group_id = ?",
+            "group_id = ? AND is_control = 0",
             arrayOf(groupId),
             null, null,
             "timestamp_ms ASC"
         ).use { c ->
             while (c.moveToNext()) {
                 val msg = parseRow(c) ?: continue
-                if (msg.packet.type != PacketType.MEMBER_REMOVED &&
-                    msg.packet.type != PacketType.CLEAR_CHAT &&
-                    msg.packet.type != PacketType.GROUP_RENAMED &&
-                    msg.packet.type != PacketType.PROFILE_UPDATE
-                ) {
+                if (!isControlType(msg.packet.type)) {
                     list.add(msg)
                 }
             }
@@ -541,9 +629,9 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         db.execSQL(
             """
             DELETE FROM $TABLE_MESSAGES
-            WHERE group_id = ? AND message_id NOT IN (
+            WHERE group_id = ? AND is_control = 0 AND message_id NOT IN (
                 SELECT message_id FROM $TABLE_MESSAGES
-                WHERE group_id = ?
+                WHERE group_id = ? AND is_control = 0
                 ORDER BY timestamp_ms DESC
                 LIMIT 500
             )
@@ -554,11 +642,18 @@ class MessageDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "baanlink_messages.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_MEMBERS = "members"
         private const val TABLE_REVOKED = "revoked_members"
         private const val TABLE_CLEAR_WATERMARKS = "clear_watermarks"
         private const val SYNC_WINDOW_MS = 72L * 60 * 60 * 1000
+        private const val MEMBER_TOUCH_THROTTLE_MS = 60_000L
+
+        fun isControlType(type: PacketType): Boolean =
+            type == PacketType.MEMBER_REMOVED ||
+                type == PacketType.CLEAR_CHAT ||
+                type == PacketType.GROUP_RENAMED ||
+                type == PacketType.PROFILE_UPDATE
     }
 }
