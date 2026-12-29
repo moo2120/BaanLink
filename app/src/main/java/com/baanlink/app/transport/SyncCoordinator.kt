@@ -52,7 +52,8 @@ import java.util.concurrent.ConcurrentHashMap
 class SyncCoordinator(
     private val context: Context,
     val prefs: FamilyPrefs,
-    val db: MessageDatabase
+    val db: MessageDatabase,
+    baseHttpClient: okhttp3.OkHttpClient? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -114,7 +115,8 @@ class SyncCoordinator(
         onEncryptedEnvelopeReceived = ::handleNostrEnvelope,
         onEventPublishedAck = ::handleNostrPublishedAck,
         onAnyRelayConnected = ::onNostrConnected,
-        isMessageAlreadyKnown = ::isKnownMessageId
+        isMessageAlreadyKnown = ::isKnownMessageId,
+        baseHttpClient = baseHttpClient
     )
 
     private data class IncomingPttEvent(

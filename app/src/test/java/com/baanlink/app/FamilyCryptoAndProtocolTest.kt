@@ -451,6 +451,22 @@ class FamilyCryptoAndProtocolTest {
         assertEquals(4, payload.size)
         assertTrue(com.baanlink.app.transport.BleDirectMeshManager.matchesGroupTag(payload, "fam-group-alpha"))
         assertFalse(com.baanlink.app.transport.BleDirectMeshManager.matchesGroupTag(payload, "fam-group-other"))
+        val decodedTag = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        assertEquals(
+            com.baanlink.app.transport.BleDirectMeshManager.computeDeviceTag("dev-honor-v3"),
+            decodedTag
+        )
+    }
+
+    @Test
+    fun walkieTalkieAutoVolumeMaximizesSpeakerAndProtectsHeadsetEars() {
+        // Loudspeaker: always boosts to 100% max volume
+        assertEquals(15, com.baanlink.app.media.WalkieTalkieEngine.computeTargetPttVolume(3, 15, headsetConnected = false))
+        assertEquals(15, com.baanlink.app.media.WalkieTalkieEngine.computeTargetPttVolume(0, 15, headsetConnected = false))
+        // Headset connected: boosts up to safe 70% cap (10/15), never blasts 100%
+        assertEquals(10, com.baanlink.app.media.WalkieTalkieEngine.computeTargetPttVolume(3, 15, headsetConnected = true))
+        // Headset connected when already louder than 70%: never lowers current volume
+        assertEquals(13, com.baanlink.app.media.WalkieTalkieEngine.computeTargetPttVolume(13, 15, headsetConnected = true))
     }
 
     @Test

@@ -8,8 +8,12 @@ import com.baanlink.app.data.MessageDatabase
 import com.baanlink.app.service.AppUpdateManager
 import com.baanlink.app.service.MeshForegroundService
 import com.baanlink.app.transport.SyncCoordinator
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 class BaanLinkApp : Application() {
+    lateinit var sharedHttpClient: OkHttpClient
+        private set
     lateinit var familyPrefs: FamilyPrefs
         private set
     lateinit var messageDatabase: MessageDatabase
@@ -23,10 +27,15 @@ class BaanLinkApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Single shared OkHttp pool & dispatcher across Nostr, Updater & Invite fetcher (fewer idle threads)
+        sharedHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
         familyPrefs = FamilyPrefs(this)
         messageDatabase = MessageDatabase(this)
-        syncCoordinator = SyncCoordinator(this, familyPrefs, messageDatabase)
-        updateManager = AppUpdateManager(this)
+        syncCoordinator = SyncCoordinator(this, familyPrefs, messageDatabase, sharedHttpClient)
+        updateManager = AppUpdateManager(this, sharedHttpClient)
 
         familyPrefs.evaluateUnexpectedKillOnLaunch(serviceAlreadyRunning = MeshForegroundService.isRunning)
 

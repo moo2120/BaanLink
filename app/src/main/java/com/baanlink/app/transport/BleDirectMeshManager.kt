@@ -466,24 +466,62 @@ class BleDirectMeshManager(
     }
 
     /**
-     * Associates a BLE peer with its stable deviceId and evicts any stale zombie link
-     * left over from an earlier rotated BLE MAC address.
+     * Associates a BLE peer with its stable deviceId and deduplicates dual links cleanly:
+     * - Android uses separate rotating RPAs for BLE Advertising vs outgoing GATT Client links.
+     * - When both a ClientLink and ServerLink exist for the same deviceId simultaneously,
+     *   we use the deterministic tie-breaker (myDevTag > remoteDevTag keeps ClientLink;
+     *   myDevTag < remoteDevTag keeps ServerLink) instead of blindly evicting the healthy link,
+     *   eliminating the 12-second dual-link disconnect/reconnect churn!
      */
     fun updatePeerIdentity(blePeerId: String, deviceId: String, nickname: String) {
+        val cfg = activeConfig
+        val incomingAddr = blePeerId.removePrefix(PEER_PREFIX)
+        val incomingIsClient = clientLinks[incomingAddr]?.ready == true
+        val incomingIsServer = serverLinks[incomingAddr]?.subscribed == true
+        val now = System.currentTimeMillis()
+
         val staleEntries = peerMap.entries.filter { (id, info) ->
             id != blePeerId && info.deviceId == deviceId
         }
+        var keepExistingInsteadOfIncoming = false
+
         for ((oldPeerId, _) in staleEntries) {
             val oldAddr = oldPeerId.removePrefix(PEER_PREFIX)
-            clientLinks[oldAddr]?.let { cleanupClientLink(oldAddr, it.gatt) }
-            serverLinks.remove(oldAddr)?.let { s ->
-                s.subscribed = false
-                s.notifierJob?.cancel()
-                s.pttQueue.close()
-                s.notifyQueue.close()
+            val oldClient = clientLinks[oldAddr]
+            val oldServer = serverLinks[oldAddr]
+            val oldHealthyClient = oldClient != null && oldClient.ready && (now - oldClient.lastActivityMs) < ACTIVE_LINK_FRESH_MS
+            val oldHealthyServer = oldServer != null && oldServer.subscribed && (now - oldServer.lastActivityMs) < ACTIVE_LINK_FRESH_MS
+
+            if (cfg != null && (oldHealthyClient || oldHealthyServer)) {
+                val myTag = computeDeviceTag(cfg.deviceId)
+                val remoteTag = computeDeviceTag(deviceId)
+                val preferClient = myTag > remoteTag
+                // If an already-healthy preferred role exists while the non-preferred duplicate arrived,
+                // drop the non-preferred duplicate instead of killing the healthy preferred link!
+                if (preferClient && oldHealthyClient && !incomingIsClient && incomingIsServer) {
+                    keepExistingInsteadOfIncoming = true
+                    Log.d(TAG, "Keeping preferred healthy ClientLink $oldAddr; closing duplicate ServerLink $incomingAddr")
+                    closeServerLinkOnly(incomingAddr)
+                    continue
+                }
+                if (!preferClient && oldHealthyServer && incomingIsClient && !incomingIsServer) {
+                    keepExistingInsteadOfIncoming = true
+                    Log.d(TAG, "Keeping preferred healthy ServerLink $oldAddr; closing duplicate ClientLink $incomingAddr")
+                    clientLinks[incomingAddr]?.let { cleanupClientLink(incomingAddr, it.gatt) }
+                    continue
+                }
             }
+
+            clientLinks[oldAddr]?.let { cleanupClientLink(oldAddr, it.gatt) }
+            closeServerLinkOnly(oldAddr)
             peerMap.remove(oldPeerId)
             reassembler.clearPeer(oldPeerId)
+        }
+
+        if (keepExistingInsteadOfIncoming) {
+            emitPeers()
+            updateStatusTelemetry()
+            return
         }
 
         val existing = peerMap[blePeerId]
@@ -491,10 +529,44 @@ class BleDirectMeshManager(
             peerMap[blePeerId] = existing.copy(
                 displayName = nickname,
                 deviceId = deviceId,
-                lastSeenMs = System.currentTimeMillis()
+                lastSeenMs = now
             )
             emitPeers()
         }
+    }
+
+    private fun closeServerLinkOnly(addr: String) {
+        serverLinks.remove(addr)?.let { s ->
+            s.subscribed = false
+            s.notifierJob?.cancel()
+            s.pttQueue.close()
+            s.notifyQueue.close()
+            try {
+                gattServer?.cancelConnection(s.device)
+            } catch (_: Exception) {
+            }
+        }
+        negotiatedMtuByAddr.remove(addr)
+        val peerId = PEER_PREFIX + addr
+        if (!clientLinks.containsKey(addr)) {
+            peerMap.remove(peerId)
+            reassembler.clearPeer(peerId)
+        }
+    }
+
+    private fun isDeviceTagActivelyConnected(remoteDevTag: Int, nowMs: Long): Boolean {
+        if (remoteDevTag < 0) return false
+        for ((peerId, info) in peerMap) {
+            if (!info.connected) continue
+            val did = info.deviceId ?: continue
+            if (computeDeviceTag(did) != remoteDevTag) continue
+            val addr = peerId.removePrefix(PEER_PREFIX)
+            val c = clientLinks[addr]
+            if (c != null && c.ready && (nowMs - c.lastActivityMs) < ACTIVE_LINK_FRESH_MS) return true
+            val s = serverLinks[addr]
+            if (s != null && s.subscribed && (nowMs - s.lastActivityMs) < ACTIVE_LINK_FRESH_MS) return true
+        }
+        return false
     }
 
     private suspend fun startBleStack(config: FamilyConfig) {
@@ -619,7 +691,7 @@ class BleDirectMeshManager(
             var lastHealMs = System.currentTimeMillis()
             while (isActive && running) {
                 val hasHalfOpen = clientLinks.values.any { !it.ready }
-                val sleepMs = if (isBackgroundMode && !hasHalfOpen) 30_000L else 10_000L
+                val sleepMs = if (isBackgroundMode && !hasHalfOpen) 60_000L else 10_000L
                 delay(sleepMs)
                 if (!running) break
 
@@ -634,8 +706,8 @@ class BleDirectMeshManager(
                     }
                 }
 
-                // Keep-alive PING: 40s in foreground, 60s in background; evict zombie links silent > 130s
-                val pingIntervalMs = if (isBackgroundMode) 60_000L else 40_000L
+                // Keep-alive PING: 40s in foreground, 90s in background; evict zombie links silent > 210s
+                val pingIntervalMs = if (isBackgroundMode) 90_000L else 40_000L
                 if (now - lastPingMs >= pingIntervalMs) {
                     lastPingMs = now
                     val pingFrame = MeshFrame.Ping(now)
@@ -980,24 +1052,29 @@ class BleDirectMeshManager(
             val prevAttempt = connectingAddresses[addr]
             if (prevAttempt != null && System.currentTimeMillis() - prevAttempt < DIAL_COOLDOWN_MS) return
 
-            val myTag = buildBeaconMfgPayload(cfg.groupId, cfg.deviceId)
             val remoteDevTag = if (mfg != null && mfg.size >= 4) {
                 ((mfg[2].toInt() and 0xFF) shl 8) or (mfg[3].toInt() and 0xFF)
             } else -1
-            val myDevTag = ((myTag[2].toInt() and 0xFF) shl 8) or (myTag[3].toInt() and 0xFF)
+            val myDevTag = computeDeviceTag(cfg.deviceId)
+
+            // P0 RPA Guard: if this peer's 16-bit deviceTag is ALREADY connected & fresh over another
+            // rotated RPA (ClientLink or ServerLink), NEVER dial a duplicate GATT link!
+            if (isDeviceTagActivelyConnected(remoteDevTag, nowMs)) return
 
             // Deterministic tie-breaker so only 1 phone initiates fast while the other acts as GATT server
-            connectingAddresses[addr] = System.currentTimeMillis()
+            connectingAddresses[addr] = nowMs
             val delayMs = if (remoteDevTag >= 0 && myDevTag > remoteDevTag) {
                 Random.nextLong(120L, 350L)
             } else {
-                Random.nextLong(1800L, 3000L)
+                Random.nextLong(2200L, 3600L)
             }
 
             scope.launch(Dispatchers.IO) {
                 delay(delayMs)
                 if (!running) return@launch
-                if (clientLinks.containsKey(addr) || serverLinks.containsKey(addr)) {
+                if (clientLinks.containsKey(addr) || serverLinks.containsKey(addr) ||
+                    isDeviceTagActivelyConnected(remoteDevTag, System.currentTimeMillis())
+                ) {
                     connectingAddresses.remove(addr)
                     return@launch
                 }
@@ -1613,12 +1690,15 @@ class BleDirectMeshManager(
         private const val MAX_BLE_PEERS = 7
         private const val DIAL_COOLDOWN_MS = 8_000L
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
-        private const val ZOMBIE_TIMEOUT_MS = 135_000L
+        private const val ACTIVE_LINK_FRESH_MS = 95_000L
+        private const val ZOMBIE_TIMEOUT_MS = 210_000L
         private const val PTT_STALE_DROP_MS = 1_500L
 
         private val CHAR_RX_UUID: UUID = UUID.fromString("0000b101-0000-1000-8000-00805f9b34fb")
         private val CHAR_TX_UUID: UUID = UUID.fromString("0000b102-0000-1000-8000-00805f9b34fb")
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        fun computeDeviceTag(deviceId: String): Int = deviceId.hashCode() and 0xFFFF
 
         /**
          * Builds a compact 4-byte manufacturer beacon payload:
@@ -1627,7 +1707,7 @@ class BleDirectMeshManager(
          */
         fun buildBeaconMfgPayload(groupId: String, deviceId: String): ByteArray {
             val gHash = groupId.hashCode()
-            val dHash = deviceId.hashCode()
+            val dHash = computeDeviceTag(deviceId)
             return byteArrayOf(
                 ((gHash ushr 8) and 0xFF).toByte(),
                 (gHash and 0xFF).toByte(),

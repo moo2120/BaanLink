@@ -19,11 +19,13 @@ import com.baanlink.app.MainActivity
 import com.baanlink.app.model.FamilyPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -85,13 +87,14 @@ class MeshForegroundService : Service() {
         if (!collectorsStarted) {
             collectorsStarted = true
             serviceScope.launch {
+                @OptIn(FlowPreview::class)
                 combine(coordinator.peers, coordinator.relayStatuses, coordinator.isBackgroundPowerMode) { peers, relays, bgMode ->
                     Triple(
                         peers.count { it.connected },
                         relays.count { it.connected },
                         bgMode
                     )
-                }.distinctUntilChanged().collect { (nearbyCount, connectedRelays, bgMode) ->
+                }.distinctUntilChanged().debounce(1_500L).collect { (nearbyCount, connectedRelays, bgMode) ->
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(
                         STATUS_NOTIFICATION_ID,
@@ -140,7 +143,7 @@ class MeshForegroundService : Service() {
         if (heartbeatJob?.isActive == true) return
         heartbeatJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(180_000L)
+                delay(600_000L)
                 if (app.familyPrefs.isAlwaysActiveStandby && app.familyPrefs.currentConfig != null) {
                     app.familyPrefs.recordServiceHeartbeat()
                 }

@@ -47,7 +47,8 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
 
     private val voiceRecorder = VoiceNoteRecorder(app)
     private val voicePlayer = VoiceNotePlayer(app)
-    private val inviteHttpClient = OkHttpClient.Builder()
+    private val inviteHttpClient = app.sharedHttpClient.newBuilder()
+        .pingInterval(0, TimeUnit.MILLISECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)

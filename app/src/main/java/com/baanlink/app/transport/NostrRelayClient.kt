@@ -43,13 +43,15 @@ class NostrRelayClient(
     private val onEncryptedEnvelopeReceived: (envelope: String, eventId: String) -> Unit,
     private val onEventPublishedAck: (messageId: String) -> Unit,
     private val onAnyRelayConnected: () -> Unit,
-    private val isMessageAlreadyKnown: (messageId: String) -> Boolean = { false }
+    private val isMessageAlreadyKnown: (messageId: String) -> Boolean = { false },
+    baseHttpClient: OkHttpClient? = null
 ) {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
-    private val okHttp = OkHttpClient.Builder()
-        .pingInterval(55, TimeUnit.SECONDS)
+    // 80s ping sits safely below 90s+ CGNAT/router TCP timeouts while cutting idle radio wakeups by ~31%
+    private val okHttp = (baseHttpClient?.newBuilder() ?: OkHttpClient.Builder())
+        .pingInterval(80, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()

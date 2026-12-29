@@ -437,12 +437,12 @@ class FamilyPrefs(context: Context) {
         private const val KEY_LAST_SERVICE_HEARTBEAT = "last_service_heartbeat"
         private const val KEY_GRACEFUL_STOP = "graceful_stop"
         private const val KEY_UNEXPECTED_KILL = "unexpected_kill"
-        private const val UNEXPECTED_KILL_THRESHOLD_MS = 9 * 60_000L
+        private const val UNEXPECTED_KILL_THRESHOLD_MS = 25 * 60_000L
 
         val DEFAULT_RELAYS = listOf(
             "wss://relay.damus.io",
-            "wss://nos.lol",
-            "wss://relay.primal.net"
+            "wss://relay.primal.net",
+            "wss://relay.snort.social"
         )
 
         /**
@@ -451,11 +451,11 @@ class FamilyPrefs(context: Context) {
          * and ordered identically on every phone so sender & receiver fail over to the same relay.
          */
         val BACKUP_RELAYS = listOf(
-            "wss://relay.snort.social",
             "wss://nostr.oxtr.dev",
             "wss://relay.nostr.wirednet.jp",
             "wss://relay.nostr.net",
-            "wss://relay.noswhere.com"
+            "wss://relay.noswhere.com",
+            "wss://nos.lol"
         )
     }
 }

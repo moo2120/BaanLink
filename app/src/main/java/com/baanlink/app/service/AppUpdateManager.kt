@@ -42,9 +42,13 @@ sealed class UpdateCheckState {
  * downloads the APK with live progress, and triggers Android's native installer.
  * Completely offline-safe: never drains battery or blocks when internet is unavailable.
  */
-class AppUpdateManager(private val context: Context) {
+class AppUpdateManager(
+    private val context: Context,
+    baseHttpClient: OkHttpClient? = null
+) {
     private val prefs = context.getSharedPreferences("baanlink_update_prefs", Context.MODE_PRIVATE)
-    private val client = OkHttpClient.Builder()
+    private val client = (baseHttpClient?.newBuilder() ?: OkHttpClient.Builder())
+        .pingInterval(0, TimeUnit.MILLISECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)

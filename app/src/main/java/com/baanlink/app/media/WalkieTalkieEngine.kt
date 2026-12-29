@@ -3,12 +3,14 @@ package com.baanlink.app.media
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +66,8 @@ class WalkieTalkieEngine(
     private var audioTrack: AudioTrack? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var rxWakeLock: PowerManager.WakeLock? = null
+    private var savedPrePttVolume: Int? = null
+    private var appliedPttVolume: Int? = null
     private val trackLock = Any()
     private val burstPlaybackMutex = Mutex()
 
@@ -216,6 +220,7 @@ class WalkieTalkieEngine(
         // Wake CPU briefly ONLY while speech is active so screen-off Walkie-Talkie never drops
         acquireEventWakeLock()
         requestAudioFocus()
+        boostVolumeForIncomingPtt()
 
         val isNewSession = sessionId != lastRxSessionId
         if (isNewSession && !isEnd) {
@@ -290,6 +295,7 @@ class WalkieTalkieEngine(
                 Log.i(TAG, "Internet PTT RX burst playing session=$sessionId from=$senderName samples=${pcm.size}")
                 acquireEventWakeLock()
                 requestAudioFocus()
+                boostVolumeForIncomingPtt()
                 speakerCleanupJob?.cancel()
                 _incomingSpeaker.value = IncomingSpeaker(senderId, senderName, isPrivate)
 
@@ -437,9 +443,92 @@ class WalkieTalkieEngine(
         }
     }
 
+    private fun isHeadsetOrEarbudsConnected(): Boolean {
+        val devices = try {
+            audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        } catch (_: Exception) {
+            return false
+        }
+        for (d in devices) {
+            when (d.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                d.type == AudioDeviceInfo.TYPE_HEARING_AID
+            ) {
+                return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                    d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                        d.type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+                    )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Automatically boosts STREAM_MUSIC to 100% MAX volume on device loudspeaker for incoming
+     * Walkie-Talkie speech (capped safely at ~70% when headphones/earbuds are worn to protect hearing).
+     * Remembers original volume so [endIncomingPlaybackSession] restores it cleanly afterward.
+     */
+    private fun boostVolumeForIncomingPtt() {
+        if (_isMuted.value) return
+        val am = audioManager ?: return
+        synchronized(trackLock) {
+            if (savedPrePttVolume != null) return
+            try {
+                val currentVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (maxVol <= 0) return
+                val targetVol = computeTargetPttVolume(
+                    currentVol = currentVol,
+                    maxVol = maxVol,
+                    headsetConnected = isHeadsetOrEarbudsConnected()
+                )
+                if (targetVol > currentVol) {
+                    savedPrePttVolume = currentVol
+                    appliedPttVolume = targetVol
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                    Log.d(TAG, "Auto-boosted PTT volume: $currentVol -> $targetVol/$maxVol")
+                }
+            } catch (e: Exception) {
+                // Gracefully ignore when Do Not Disturb explicitly blocks media volume changes
+                savedPrePttVolume = null
+                appliedPttVolume = null
+                Log.d(TAG, "PTT auto-volume skipped by OS policy: ${e.message}")
+            }
+        }
+    }
+
+    private fun restoreVolumeAfterPttLocked() {
+        val prev = savedPrePttVolume ?: return
+        val applied = appliedPttVolume
+        savedPrePttVolume = null
+        appliedPttVolume = null
+        val am = audioManager ?: return
+        try {
+            val nowVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            // Only restore if the user didn't manually override volume using hardware buttons during playback
+            if (applied == null || nowVol == applied) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, prev, 0)
+                Log.d(TAG, "Restored pre-PTT volume: $nowVol -> $prev")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun endIncomingPlaybackSession() {
         synchronized(trackLock) {
             releaseTrackLocked()
+            restoreVolumeAfterPttLocked()
             try {
                 audioFocusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
             } catch (_: Exception) {
@@ -477,5 +566,19 @@ class WalkieTalkieEngine(
         const val CHUNK_SAMPLES = 2000
         private const val MIN_INTERNET_BURST_SAMPLES = 2400 // 0.3s minimum
         private const val MAX_INTERNET_BURST_SAMPLES = SAMPLE_RATE * 15 // 15s max (~60KB ADPCM)
+
+        fun computeTargetPttVolume(
+            currentVol: Int,
+            maxVol: Int,
+            headsetConnected: Boolean
+        ): Int {
+            if (maxVol <= 0) return currentVol
+            return if (headsetConnected) {
+                val safeHeadsetCap = ((maxVol * 0.70f).toInt()).coerceIn(1, maxVol)
+                maxOf(currentVol, safeHeadsetCap)
+            } else {
+                maxVol
+            }
+        }
     }
 }
