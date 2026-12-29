@@ -56,6 +56,7 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     val config: StateFlow<FamilyConfig?> = prefs.configFlow
     val darkMode: StateFlow<Boolean> = prefs.darkModeFlow
     val fontScalePreset: StateFlow<com.baanlink.app.model.AppFontScalePreset> = prefs.fontPresetFlow
+    val fontFamilyPreset: StateFlow<com.baanlink.app.model.AppFontFamilyPreset> = prefs.fontFamilyFlow
     val oemWizardCompleted: StateFlow<Boolean> = prefs.oemWizardCompletedFlow
     val allMessages: StateFlow<List<StoredMessage>> = coordinator.messages
     val peers: StateFlow<List<PeerInfo>> = coordinator.peers
@@ -175,6 +176,25 @@ class BaanLinkViewModel(application: Application) : AndroidViewModel(application
     fun setFontScalePreset(preset: com.baanlink.app.model.AppFontScalePreset) {
         prefs.setFontScalePreset(preset)
         showBanner("ปรับขนาดตัวอักษรเป็น \"${preset.label}\" แล้ว")
+    }
+
+    fun setFontFamilyPreset(preset: com.baanlink.app.model.AppFontFamilyPreset) {
+        prefs.setFontFamilyPreset(preset)
+        showBanner("เปลี่ยนฟอนต์เป็น ${preset.label} แล้ว")
+    }
+
+    fun updateMyNickname(newNickname: String) {
+        val clean = newNickname.trim()
+        if (clean.isEmpty()) return
+        coordinator.updateMyNickname(clean)
+        showBanner("เปลี่ยนชื่อของคุณเป็น \"$clean\" แล้ว")
+    }
+
+    fun renameMemberAsAdmin(member: FamilyMember, newNickname: String) {
+        val clean = newNickname.trim()
+        if (clean.isEmpty()) return
+        coordinator.renameMemberAsAdmin(member.deviceId, clean)
+        showBanner("เปลี่ยนชื่อ \"${member.nickname}\" เป็น \"$clean\" แล้ว")
     }
 
     fun removeMemberAsAdmin(member: FamilyMember) {

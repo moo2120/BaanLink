@@ -575,6 +575,111 @@ class SyncCoordinator(
     }
 
     /**
+     * Any member (including Host Admin) can rename themselves and live-sync the new display name
+     * across BLE, GNC, and Nostr immediately with zero cold start.
+     */
+    fun updateMyNickname(newNickname: String) {
+        val clean = newNickname.trim()
+        if (clean.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val updated = prefs.updateNickname(clean, tsMs = nowMs) ?: return
+        scope.launch {
+            val hello = MeshFrame.Hello(
+                deviceId = updated.deviceId,
+                nickname = updated.nickname,
+                avatarIcon = updated.avatarIcon,
+                adminSecretHash = if (updated.isAdmin) updated.adminSecretHash else ""
+            )
+            nearbyMesh.broadcastFrame(hello)
+            bleMesh.broadcastFrame(hello)
+
+            val packet = FamilyPacket(
+                messageId = "profile_${updated.deviceId}_$nowMs",
+                groupId = updated.groupId,
+                senderId = updated.deviceId,
+                senderName = updated.nickname,
+                senderIcon = updated.avatarIcon,
+                adminSecretHash = updated.adminSecretHash.takeIf { updated.isAdmin && it.isNotBlank() },
+                type = PacketType.PROFILE_UPDATE,
+                timestampMs = nowMs,
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, updated.familyKeyBase64)
+            markPacketIdSeen(packet.messageId)
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, updated.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, updated.groupId)
+        }
+    }
+
+    /**
+     * Host Admin action: renames any member in the family group (or self) and syncs the updated
+     * nickname live to all phones via a hidden PROFILE_UPDATE control packet (targetId + targetName).
+     */
+    fun renameMemberAsAdmin(targetDeviceId: String, newNickname: String) {
+        val cfg = prefs.currentConfig ?: return
+        val clean = newNickname.trim()
+        if (!cfg.isAdmin || clean.isEmpty() || targetDeviceId.isBlank()) return
+        if (targetDeviceId == cfg.deviceId) {
+            updateMyNickname(clean)
+            return
+        }
+        scope.launch {
+            val nowMs = System.currentTimeMillis()
+            db.upsertMember(
+                groupId = cfg.groupId,
+                deviceId = targetDeviceId,
+                nickname = clean,
+                avatarIcon = null
+            )
+            val packet = FamilyPacket(
+                messageId = "rename_${targetDeviceId}_$nowMs",
+                groupId = cfg.groupId,
+                senderId = cfg.deviceId,
+                senderName = cfg.nickname,
+                senderIcon = cfg.avatarIcon,
+                adminSecretHash = cfg.adminSecretHash.takeIf { it.isNotBlank() },
+                targetId = targetDeviceId,
+                targetName = clean,
+                type = PacketType.PROFILE_UPDATE,
+                timestampMs = nowMs,
+                ttl = FamilyPacket.DEFAULT_TTL
+            )
+            val envelope = FamilyCrypto.encryptPacket(packet, cfg.familyKeyBase64)
+            markPacketIdSeen(packet.messageId)
+            db.upsertMessage(
+                packet = packet,
+                encryptedEnvelope = envelope,
+                isMine = true,
+                syncedGnc = false,
+                syncedBle = false,
+                syncedNostr = false
+            )
+            if (nostrClient.hasConnectedRelay) {
+                nostrClient.publishEncryptedEnvelope(packet.messageId, envelope)
+            }
+            val frame = MeshFrame.EncryptedPacket(packet.messageId, envelope, packet.ttl)
+            val gncSent = nearbyMesh.broadcastFrame(frame)
+            val bleSent = bleMesh.broadcastFrame(frame)
+            if (gncSent > 0) db.markSyncedViaGnc(packet.messageId, cfg.groupId)
+            if (bleSent > 0) db.markSyncedViaBle(packet.messageId, cfg.groupId)
+        }
+    }
+
+    /**
      * Broadcasts the Host Admin's public adminSecretHash commitment via a hidden PROFILE_UPDATE
      * control packet (100% backward-compatible with v1.0.x devices) so all family phones lock
      * onto the cryptographic Admin Recovery commitment permanently.
@@ -967,9 +1072,37 @@ class SyncCoordinator(
             if (!isNewRename) return
         }
 
-        // Handle live personal avatar icon updates & cryptographic adminSecretHash lock
+        // Handle live personal avatar icon, self-rename, Host Admin member rename & adminSecretHash lock
         if (packet.type == PacketType.PROFILE_UPDATE) {
-            if (packet.senderId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, packet.senderId)) {
+            val targetId = packet.targetId
+            val targetName = packet.targetName?.trim()
+            if (!targetId.isNullOrBlank() && !targetName.isNullOrBlank()) {
+                val authorized = cfg.adminDeviceId.isBlank() || packet.senderId == cfg.adminDeviceId
+                if (authorized) {
+                    if (targetId == cfg.deviceId) {
+                        if (prefs.applyRemoteNicknameRename(targetName, packet.timestampMs)) {
+                            val fresh = prefs.currentConfig
+                            if (fresh != null) {
+                                val hello = MeshFrame.Hello(
+                                    deviceId = fresh.deviceId,
+                                    nickname = fresh.nickname,
+                                    avatarIcon = fresh.avatarIcon,
+                                    adminSecretHash = if (fresh.isAdmin) fresh.adminSecretHash else ""
+                                )
+                                nearbyMesh.broadcastFrame(hello)
+                                bleMesh.broadcastFrame(hello)
+                            }
+                        }
+                    } else if (!db.isMemberRevoked(cfg.groupId, targetId)) {
+                        db.upsertMember(
+                            groupId = cfg.groupId,
+                            deviceId = targetId,
+                            nickname = targetName,
+                            avatarIcon = null
+                        )
+                    }
+                }
+            } else if (packet.senderId != cfg.deviceId && !db.isMemberRevoked(cfg.groupId, packet.senderId)) {
                 db.upsertMember(
                     groupId = cfg.groupId,
                     deviceId = packet.senderId,

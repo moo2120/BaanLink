@@ -120,6 +120,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.baanlink.app.media.IncomingSpeaker
 import com.baanlink.app.media.MediaHelper
+import com.baanlink.app.model.AppFontFamilyPreset
 import com.baanlink.app.model.AppFontScalePreset
 import com.baanlink.app.model.AppUpdateInfo
 import com.baanlink.app.model.DeliverySource
@@ -138,8 +139,8 @@ import com.baanlink.app.ui.theme.ReadableContentScale
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     CHAT("แชท", Icons.AutoMirrored.Filled.Chat),
-    RADIO("วิทยุ ว.2", Icons.Default.RecordVoiceOver),
-    EMERGENCY("ฉุกเฉิน", Icons.Default.Shield)
+    RADIO("วิทยุ ว.2", WalkieTalkieIcon),
+    EMERGENCY("ฉุกเฉิน", SirenIcon)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -170,10 +171,12 @@ fun HomeScreen(
     apkServerUrl: String?,
     missingPermissions: Boolean,
     onToggleDarkMode: () -> Unit,
-    onSetFontPreset: (AppFontScalePreset) -> Unit,
+    onSetFontFamily: (AppFontFamilyPreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
     onClearAllMessages: () -> Unit,
     onRenameFamily: (String) -> Unit,
+    onRenameSelf: (String) -> Unit,
+    onRenameMember: (FamilyMember, String) -> Unit,
     onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
@@ -799,10 +802,12 @@ fun HomeScreen(
             updateState = updateState,
             apkServerUrl = apkServerUrl,
             onToggleDarkMode = onToggleDarkMode,
-            onSetFontPreset = onSetFontPreset,
+            onSetFontFamily = onSetFontFamily,
             onRemoveMember = onRemoveMember,
             onClearAllMessages = onClearAllMessages,
             onRenameFamily = onRenameFamily,
+            onRenameSelf = onRenameSelf,
+            onRenameMember = onRenameMember,
             onUpdateMyIcon = onUpdateMyIcon,
             onClaimAdmin = onClaimAdmin,
             onRotateFamilyKey = onRotateFamilyKey,
@@ -1429,53 +1434,7 @@ private fun WalkieTalkieTabContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        val (bannerBg, bannerTextColor, bannerText) = when {
-            hasLocalRoute && hasInternetRoute -> Triple(
-                colors.safeBg,
-                colors.safeGreen,
-                "พร้อมพูด ว.2 • ใกล้ตัว $connectedNearbyCount + ข้ามเน็ต $remoteOnlineCount เครื่อง (ออกลำโพงทันที)"
-            )
-            hasLocalRoute -> Triple(
-                colors.safeBg,
-                colors.safeGreen,
-                if (selectedMember != null)
-                    "พร้อมพูดสดใกล้ตัวถึง ${selectedMember.nickname} (ไร้เน็ตก็ดังทันที)"
-                else
-                    "พร้อมพูดสดใกล้ตัว • เจอคนในบ้าน $connectedNearbyCount เครื่อง"
-            )
-            hasInternetRoute -> Triple(
-                colors.nostrBg,
-                colors.nostrBlue,
-                if (selectedMember != null)
-                    "พร้อมพูด ว.2 ข้ามเน็ตถึง ${selectedMember.nickname} • ปล่อยปุ่มแล้วดังทันที"
-                else
-                    "พร้อมพูด ว.2 ข้ามเน็ต • ปล่อยปุ่มแล้วเสียงจะดังที่เครื่องออนไลน์ทันที"
-            )
-            else -> Triple(
-                colors.radioBg,
-                colors.radioOnBg,
-                "ยังไม่พบสัญญาณใกล้ตัวหรือเน็ต • กดพูดแล้วปล่อยจะฝากคลิปเสียงรอส่ง"
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = bannerBg,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = bannerText,
-                color = bannerTextColor,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(28.dp))
 
         // Overflow-proof Tactile Push-to-Talk Circle
         val pttIdleColor = when {

@@ -208,6 +208,28 @@ class FamilyCryptoAndProtocolTest {
 
         val helloWithAdminHash = MeshFrame.Hello("dev-host-01", "พ่อ", "HOME", "0123456789abcdef0123456789abcdef")
         assertEquals(helloWithAdminHash, MeshFrame.fromJson(helloWithAdminHash.toJson()))
+
+        val adminRenameMemberPkt = FamilyPacket(
+            messageId = "rename_dev-mom-02_1735200500000",
+            groupId = groupId,
+            senderId = "dev-admin-01",
+            senderName = "พ่อ",
+            targetId = "dev-mom-02",
+            targetName = "คุณแม่",
+            type = PacketType.PROFILE_UPDATE,
+            timestampMs = 1735200500000L
+        )
+        val decAdminRename = FamilyCrypto.decryptPacket(FamilyCrypto.encryptPacket(adminRenameMemberPkt, key), key)
+        assertEquals(adminRenameMemberPkt, decAdminRename)
+        assertEquals("dev-mom-02", decAdminRename!!.targetId)
+        assertEquals("คุณแม่", decAdminRename.targetName)
+        assertFalse(decAdminRename.isDirectMessage)
+
+        assertEquals(4, com.baanlink.app.model.AppFontFamilyPreset.entries.size)
+        assertEquals(
+            com.baanlink.app.model.AppFontFamilyPreset.SARABUN,
+            com.baanlink.app.model.AppFontFamilyPreset.fromName("SARABUN")
+        )
     }
 
     @Test

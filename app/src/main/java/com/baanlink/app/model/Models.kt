@@ -45,6 +45,18 @@ enum class AppFontScalePreset(val label: String, val multiplier: Float) {
     }
 }
 
+enum class AppFontFamilyPreset(val label: String) {
+    IBM_PLEX("IBM Plex Thai"),
+    PROMPT("Prompt"),
+    NOTO_SANS_THAI("Noto Sans Thai"),
+    SARABUN("Sarabun");
+
+    companion object {
+        fun fromName(name: String?): AppFontFamilyPreset =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: IBM_PLEX
+    }
+}
+
 data class FamilyConfig(
     val familyName: String,
     val familyKeyBase64: String,
@@ -60,7 +72,8 @@ data class FamilyConfig(
     val batterySaverMode: Boolean,
     val alwaysActiveStandby: Boolean = true,
     val darkMode: Boolean = false,
-    val fontScalePreset: AppFontScalePreset = AppFontScalePreset.NORMAL
+    val fontScalePreset: AppFontScalePreset = AppFontScalePreset.NORMAL,
+    val fontFamilyPreset: AppFontFamilyPreset = AppFontFamilyPreset.IBM_PLEX
 ) {
     val isAdmin: Boolean
         get() = adminDeviceId.isNotBlank() && adminDeviceId == deviceId

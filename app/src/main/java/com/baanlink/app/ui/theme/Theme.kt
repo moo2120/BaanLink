@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.baanlink.app.R
+import com.baanlink.app.model.AppFontFamilyPreset
 import com.baanlink.app.model.AppFontScalePreset
 
 object EmilMotion {
@@ -29,8 +30,8 @@ object EmilMotion {
 }
 
 /**
- * Bundled OFL IBM Plex Sans Thai (Thai + Latin + numerals) so typography looks 100% consistent
- * and senior-legible across Samsung, HONOR, Xiaomi, OPPO, Vivo, and Pixel — completely offline.
+ * Bundled OFL Thai + Latin font families so typography looks 100% consistent and senior-legible
+ * across Samsung, HONOR, Xiaomi, OPPO, Vivo, and Pixel — completely offline.
  */
 val BaanFontFamily = FontFamily(
     Font(R.font.ibm_plex_sans_thai_regular, FontWeight.Normal),
@@ -39,6 +40,37 @@ val BaanFontFamily = FontFamily(
     Font(R.font.ibm_plex_sans_thai_bold, FontWeight.Bold),
     Font(R.font.ibm_plex_sans_thai_bold, FontWeight.ExtraBold)
 )
+
+val PromptFontFamily = FontFamily(
+    Font(R.font.prompt_regular, FontWeight.Normal),
+    Font(R.font.prompt_medium, FontWeight.Medium),
+    Font(R.font.prompt_semibold, FontWeight.SemiBold),
+    Font(R.font.prompt_bold, FontWeight.Bold),
+    Font(R.font.prompt_bold, FontWeight.ExtraBold)
+)
+
+val NotoSansThaiFontFamily = FontFamily(
+    Font(R.font.noto_sans_thai_regular, FontWeight.Normal),
+    Font(R.font.noto_sans_thai_medium, FontWeight.Medium),
+    Font(R.font.noto_sans_thai_semibold, FontWeight.SemiBold),
+    Font(R.font.noto_sans_thai_bold, FontWeight.Bold),
+    Font(R.font.noto_sans_thai_bold, FontWeight.ExtraBold)
+)
+
+val SarabunFontFamily = FontFamily(
+    Font(R.font.sarabun_regular, FontWeight.Normal),
+    Font(R.font.sarabun_medium, FontWeight.Medium),
+    Font(R.font.sarabun_semibold, FontWeight.SemiBold),
+    Font(R.font.sarabun_bold, FontWeight.Bold),
+    Font(R.font.sarabun_bold, FontWeight.ExtraBold)
+)
+
+fun resolveBaanFontFamily(preset: AppFontFamilyPreset): FontFamily = when (preset) {
+    AppFontFamilyPreset.IBM_PLEX -> BaanFontFamily
+    AppFontFamilyPreset.PROMPT -> PromptFontFamily
+    AppFontFamilyPreset.NOTO_SANS_THAI -> NotoSansThaiFontFamily
+    AppFontFamilyPreset.SARABUN -> SarabunFontFamily
+}
 
 @Immutable
 data class BaanPalette(
@@ -172,89 +204,88 @@ object BaanTheme {
 }
 
 /**
- * Balanced IBM Plex Sans Thai typography with generous Thai tone-mark line heights,
- * calibrated for clamped scaling so it stays crisp at 1.0x AND never overflows at 2.0x.
+ * Builds balanced Thai typography with generous Thai tone-mark line heights for the chosen bundled font.
  */
-private val BaanTypography = Typography(
+private fun baanTypographyFor(fontFamily: FontFamily): Typography = Typography(
     displayLarge = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 34.sp,
         lineHeight = 42.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.5).sp
     ),
     headlineLarge = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 26.sp,
         lineHeight = 34.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.4).sp
     ),
     headlineMedium = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 22.sp,
         lineHeight = 29.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.3).sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 19.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.25).sp
     ),
     titleLarge = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 19.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 16.sp,
         lineHeight = 23.sp,
         fontWeight = FontWeight.SemiBold
     ),
     titleSmall = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 15.sp,
         lineHeight = 21.sp,
         fontWeight = FontWeight.SemiBold
     ),
     bodyLarge = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 16.sp,
         lineHeight = 23.sp,
         fontWeight = FontWeight.Normal
     ),
     bodyMedium = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 14.sp,
         lineHeight = 21.sp,
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 13.sp,
         lineHeight = 19.sp,
         fontWeight = FontWeight.Normal
     ),
     labelLarge = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold
     ),
     labelMedium = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 12.sp,
         lineHeight = 17.sp,
         fontWeight = FontWeight.SemiBold
     ),
     labelSmall = TextStyle(
-        fontFamily = BaanFontFamily,
+        fontFamily = fontFamily,
         fontSize = 11.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
@@ -284,6 +315,7 @@ fun ReadableContentScale(
 fun BaanLinkTheme(
     darkTheme: Boolean = false,
     fontPreset: AppFontScalePreset = AppFontScalePreset.NORMAL,
+    fontFamilyPreset: AppFontFamilyPreset = AppFontFamilyPreset.IBM_PLEX,
     content: @Composable () -> Unit
 ) {
     val palette = if (darkTheme) DarkBaanPalette else LightBaanPalette
@@ -332,6 +364,8 @@ fun BaanLinkTheme(
     val clampedChromeScale = (rawSystemFontScale.coerceIn(0.95f, 1.18f) * fontPreset.multiplier)
         .coerceIn(0.95f, 1.28f)
 
+    val activeTypography = baanTypographyFor(resolveBaanFontFamily(fontFamilyPreset))
+
     CompositionLocalProvider(
         LocalBaanColors provides palette,
         LocalRawSystemFontScale provides rawSystemFontScale,
@@ -339,7 +373,7 @@ fun BaanLinkTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = BaanTypography,
+            typography = activeTypography,
             content = content
         )
     }

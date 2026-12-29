@@ -21,18 +21,34 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Elderly
+import androidx.compose.material.icons.filled.ElderlyWoman
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Face3
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Spa
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Work
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -195,17 +211,175 @@ data class MemberIconOption(
 val MEMBER_ICON_OPTIONS: List<MemberIconOption> = listOf(
     MemberIconOption("", "ตัวอักษรย่อ", null),
     MemberIconOption("FACE", "ใบหน้า", Icons.Default.Face),
-    MemberIconOption("ELDERLY", "ผู้ใหญ่", Icons.Default.Elderly),
-    MemberIconOption("HOME", "เจ้าบ้าน", Icons.Default.Home),
+    MemberIconOption("FACE3", "ผู้หญิง", Icons.Default.Face3),
+    MemberIconOption("ELDERLY", "คุณตา", Icons.Default.Elderly),
+    MemberIconOption("ELDERLY_WOMAN", "คุณยาย", Icons.Default.ElderlyWoman),
+    MemberIconOption("CHILD", "เด็ก", Icons.Default.ChildCare),
+    MemberIconOption("HOME", "บ้าน", Icons.Default.Home),
     MemberIconOption("FAVORITE", "หัวใจ", Icons.Default.Favorite),
     MemberIconOption("STAR", "ดาว", Icons.Default.Star),
     MemberIconOption("PETS", "สัตว์เลี้ยง", Icons.Default.Pets),
     MemberIconOption("FLORIST", "ดอกไม้", Icons.Default.LocalFlorist),
+    MemberIconOption("SPA", "ธรรมชาติ", Icons.Default.Spa),
     MemberIconOption("SHIELD", "ผู้ดูแล", Icons.Default.Shield),
-    MemberIconOption("CAR", "เดินทาง", Icons.Default.DirectionsCar),
+    MemberIconOption("CAR", "รถยนต์", Icons.Default.DirectionsCar),
+    MemberIconOption("BIKE", "มอเตอร์ไซค์", Icons.Default.TwoWheeler),
+    MemberIconOption("FLIGHT", "เดินทาง", Icons.Default.Flight),
     MemberIconOption("MEDICAL", "สุขภาพ", Icons.Default.MedicalServices),
-    MemberIconOption("SUNNY", "ตะวัน", Icons.Default.WbSunny)
+    MemberIconOption("SUNNY", "ตะวัน", Icons.Default.WbSunny),
+    MemberIconOption("MOON", "พระจันทร์", Icons.Default.NightsStay),
+    MemberIconOption("MUSIC", "ดนตรี", Icons.Default.MusicNote),
+    MemberIconOption("SPORTS", "กีฬา", Icons.Default.SportsSoccer),
+    MemberIconOption("CAFE", "กาแฟ", Icons.Default.LocalCafe),
+    MemberIconOption("CAMERA", "กล้อง", Icons.Default.CameraAlt),
+    MemberIconOption("WORK", "ทำงาน", Icons.Default.Work)
 )
+
+/**
+ * Custom crisp 24dp Material-style Walkie-Talkie icon (antenna + transceiver body + screen + speaker grille).
+ */
+val WalkieTalkieIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "WalkieTalkie",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Antenna on top-left
+        path(
+            fill = SolidColor(Color.Black),
+            stroke = null
+        ) {
+            moveTo(8f, 2f)
+            lineTo(10f, 2f)
+            lineTo(10f, 7f)
+            lineTo(8f, 7f)
+            close()
+        }
+        // Small knob on top-right
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(14f, 4.5f)
+            lineTo(16.5f, 4.5f)
+            lineTo(16.5f, 7f)
+            lineTo(14f, 7f)
+            close()
+        }
+        // Side PTT button bump on left
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(4.5f, 10f)
+            lineTo(6.5f, 10f)
+            lineTo(6.5f, 14.5f)
+            lineTo(4.5f, 14.5f)
+            close()
+        }
+        // Main radio body with display cutout & speaker grille lines
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+        ) {
+            // Outer rounded body (x=6.5..18, y=7..22)
+            moveTo(8.5f, 7f)
+            lineTo(16f, 7f)
+            quadTo(18f, 7f, 18f, 9f)
+            lineTo(18f, 20f)
+            quadTo(18f, 22f, 16f, 22f)
+            lineTo(8.5f, 22f)
+            quadTo(6.5f, 22f, 6.5f, 20f)
+            lineTo(6.5f, 9f)
+            quadTo(6.5f, 7f, 8.5f, 7f)
+            close()
+            // Display window cutout
+            moveTo(9f, 9.5f)
+            lineTo(15.5f, 9.5f)
+            lineTo(15.5f, 13f)
+            lineTo(9f, 13f)
+            close()
+            // Speaker grille slot 1
+            moveTo(9f, 15f)
+            lineTo(15.5f, 15f)
+            lineTo(15.5f, 16.3f)
+            lineTo(9f, 16.3f)
+            close()
+            // Speaker grille slot 2
+            moveTo(9f, 17.8f)
+            lineTo(15.5f, 17.8f)
+            lineTo(15.5f, 19.1f)
+            lineTo(9f, 19.1f)
+            close()
+        }
+    }.build()
+}
+
+/**
+ * Custom crisp 24dp Material-style Emergency Siren Beacon icon (flashing dome + light rays + base).
+ */
+val SirenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "Siren",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Light rays around top of siren
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            // Top center ray
+            moveTo(12f, 2f)
+            lineTo(12f, 4.5f)
+            // Top-left ray
+            moveTo(5.2f, 4.8f)
+            lineTo(7f, 6.6f)
+            // Top-right ray
+            moveTo(18.8f, 4.8f)
+            lineTo(17f, 6.6f)
+            // Left ray
+            moveTo(2.5f, 11f)
+            lineTo(5f, 11f)
+            // Right ray
+            moveTo(19f, 11f)
+            lineTo(21.5f, 11f)
+        }
+        // Siren dome
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+        ) {
+            moveTo(7f, 17f)
+            lineTo(7.8f, 11.2f)
+            quadTo(8.3f, 7.2f, 12f, 7.2f)
+            quadTo(15.7f, 7.2f, 16.2f, 11.2f)
+            lineTo(17f, 17f)
+            close()
+            // Inner reflection cutout
+            moveTo(10.2f, 10.4f)
+            quadTo(10.5f, 9.2f, 11.7f, 9.1f)
+            lineTo(11.7f, 10.6f)
+            quadTo(11.1f, 10.7f, 10.9f, 11.5f)
+            lineTo(10.5f, 14f)
+            lineTo(9.4f, 14f)
+            close()
+        }
+        // Base pedestal
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(5f, 18.2f)
+            lineTo(19f, 18.2f)
+            quadTo(20f, 18.2f, 20f, 19.2f)
+            lineTo(20f, 20.5f)
+            quadTo(20f, 21.5f, 19f, 21.5f)
+            lineTo(5f, 21.5f)
+            quadTo(4f, 21.5f, 4f, 20.5f)
+            lineTo(4f, 19.2f)
+            quadTo(4f, 18.2f, 5f, 18.2f)
+            close()
+        }
+    }.build()
+}
 
 fun resolveMemberIcon(iconKey: String?): ImageVector? {
     if (iconKey.isNullOrBlank()) return null

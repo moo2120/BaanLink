@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val darkMode by viewModel.darkMode.collectAsState()
             val fontPreset by viewModel.fontScalePreset.collectAsState()
+            val fontFamilyPreset by viewModel.fontFamilyPreset.collectAsState()
 
             // Dynamically adapt system status/nav bar icon contrast when switching Dark <-> Light mode
             LaunchedEffect(darkMode) {
@@ -73,7 +74,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            BaanLinkTheme(darkTheme = darkMode, fontPreset = fontPreset) {
+            BaanLinkTheme(
+                darkTheme = darkMode,
+                fontPreset = fontPreset,
+                fontFamilyPreset = fontFamilyPreset
+            ) {
                 val config by viewModel.config.collectAsState()
                 val messages by viewModel.visibleMessages.collectAsState()
                 val latestSafety by viewModel.latestSafetyUpdates.collectAsState()
@@ -158,10 +163,12 @@ class MainActivity : ComponentActivity() {
                         apkServerUrl = apkServerUrl,
                         missingPermissions = missingPerms,
                         onToggleDarkMode = viewModel::toggleDarkMode,
-                        onSetFontPreset = viewModel::setFontScalePreset,
+                        onSetFontFamily = viewModel::setFontFamilyPreset,
                         onRemoveMember = viewModel::removeMemberAsAdmin,
                         onClearAllMessages = viewModel::clearAllMessagesAsAdmin,
                         onRenameFamily = viewModel::renameFamilyAsAdmin,
+                        onRenameSelf = viewModel::updateMyNickname,
+                        onRenameMember = viewModel::renameMemberAsAdmin,
                         onUpdateMyIcon = viewModel::updateMyAvatarIcon,
                         onClaimAdmin = viewModel::claimAdminForLegacyGroup,
                         onRotateFamilyKey = viewModel::rotateFamilyKeyAsAdmin,

@@ -3,6 +3,7 @@ package com.baanlink.app.data
 import android.content.Context
 import com.baanlink.app.crypto.FamilyCrypto
 import com.baanlink.app.crypto.NostrCrypto
+import com.baanlink.app.model.AppFontFamilyPreset
 import com.baanlink.app.model.AppFontScalePreset
 import com.baanlink.app.model.FamilyConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,11 @@ class FamilyPrefs(context: Context) {
         AppFontScalePreset.fromName(prefs.getString(KEY_FONT_PRESET, null))
     )
     val fontPresetFlow: StateFlow<AppFontScalePreset> = _fontPresetFlow.asStateFlow()
+
+    private val _fontFamilyFlow = MutableStateFlow(
+        AppFontFamilyPreset.fromName(prefs.getString(KEY_FONT_FAMILY, null))
+    )
+    val fontFamilyFlow: StateFlow<AppFontFamilyPreset> = _fontFamilyFlow.asStateFlow()
 
     private val _oemWizardCompletedFlow = MutableStateFlow(prefs.getBoolean(KEY_OEM_WIZARD_DONE, false))
     val oemWizardCompletedFlow: StateFlow<Boolean> = _oemWizardCompletedFlow.asStateFlow()
@@ -165,6 +171,37 @@ class FamilyPrefs(context: Context) {
     }
 
     /**
+     * Updates the current user's own nickname locally (instant UI refresh, zero cold start).
+     */
+    fun updateNickname(newNickname: String, tsMs: Long = System.currentTimeMillis()): FamilyConfig? {
+        val clean = newNickname.trim()
+        if (clean.isEmpty()) return currentConfig
+        prefs.edit()
+            .putString(KEY_NICKNAME, clean)
+            .putLong(KEY_LAST_NICKNAME_TS, tsMs)
+            .apply()
+        val cfg = loadConfig()
+        _configFlow.value = cfg
+        return cfg
+    }
+
+    /**
+     * Applies a Host Admin remote rename for THIS device only if newer than the last nickname change.
+     */
+    fun applyRemoteNicknameRename(newNickname: String, tsMs: Long): Boolean {
+        val clean = newNickname.trim()
+        if (clean.isEmpty()) return false
+        val lastTs = prefs.getLong(KEY_LAST_NICKNAME_TS, 0L)
+        if (tsMs <= lastTs) return false
+        prefs.edit()
+            .putString(KEY_NICKNAME, clean)
+            .putLong(KEY_LAST_NICKNAME_TS, tsMs)
+            .apply()
+        _configFlow.value = loadConfig()
+        return true
+    }
+
+    /**
      * Updates the family group display name locally (instant UI refresh via StateFlow, zero cold start).
      */
     fun updateFamilyName(newName: String, tsMs: Long = System.currentTimeMillis()): FamilyConfig? {
@@ -237,6 +274,12 @@ class FamilyPrefs(context: Context) {
     fun setFontScalePreset(preset: AppFontScalePreset) {
         prefs.edit().putString(KEY_FONT_PRESET, preset.name).apply()
         _fontPresetFlow.value = preset
+        _configFlow.value = loadConfig()
+    }
+
+    fun setFontFamilyPreset(preset: AppFontFamilyPreset) {
+        prefs.edit().putString(KEY_FONT_FAMILY, preset.name).apply()
+        _fontFamilyFlow.value = preset
         _configFlow.value = loadConfig()
     }
 
@@ -349,6 +392,7 @@ class FamilyPrefs(context: Context) {
         val alwaysActive = prefs.getBoolean(KEY_ALWAYS_ACTIVE_STANDBY, true)
         val darkMode = prefs.getBoolean(KEY_DARK_MODE, false)
         val fontPreset = AppFontScalePreset.fromName(prefs.getString(KEY_FONT_PRESET, null))
+        val fontFamilyPreset = AppFontFamilyPreset.fromName(prefs.getString(KEY_FONT_FAMILY, null))
 
         return FamilyConfig(
             familyName = name,
@@ -365,7 +409,8 @@ class FamilyPrefs(context: Context) {
             batterySaverMode = batterySaver,
             alwaysActiveStandby = alwaysActive,
             darkMode = darkMode,
-            fontScalePreset = fontPreset
+            fontScalePreset = fontPreset,
+            fontFamilyPreset = fontFamilyPreset
         )
     }
 
@@ -378,6 +423,7 @@ class FamilyPrefs(context: Context) {
         private const val KEY_ADMIN_SECRET = "admin_secret"
         private const val KEY_ADMIN_SECRET_HASH = "admin_secret_hash"
         private const val KEY_NICKNAME = "nickname"
+        private const val KEY_LAST_NICKNAME_TS = "last_nickname_ts"
         private const val KEY_AVATAR_ICON = "avatar_icon"
         private const val KEY_LAST_GROUP_RENAME_TS = "last_group_rename_ts"
         private const val KEY_NOSTR_PRIV = "nostr_priv"
@@ -386,6 +432,7 @@ class FamilyPrefs(context: Context) {
         private const val KEY_ALWAYS_ACTIVE_STANDBY = "always_active_standby"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_FONT_PRESET = "font_preset"
+        private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_OEM_WIZARD_DONE = "oem_wizard_done"
         private const val KEY_LAST_SERVICE_HEARTBEAT = "last_service_heartbeat"
         private const val KEY_GRACEFUL_STOP = "graceful_stop"

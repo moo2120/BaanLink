@@ -31,22 +31,28 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.FontDownload
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,17 +91,18 @@ import com.baanlink.app.BuildConfig
 import com.baanlink.app.crypto.FamilyCrypto
 import com.baanlink.app.data.FamilyPrefs
 import com.baanlink.app.media.QrCodeHelper
-import com.baanlink.app.model.AppFontScalePreset
+import com.baanlink.app.model.AppFontFamilyPreset
 import com.baanlink.app.model.AppUpdateInfo
 import com.baanlink.app.model.FamilyConfig
 import com.baanlink.app.model.FamilyMember
+import com.baanlink.app.model.MemberOnlineStatus
 import com.baanlink.app.model.PeerInfo
 import com.baanlink.app.model.RadioHealth
 import com.baanlink.app.model.RelayStatus
 import com.baanlink.app.service.ApkShareHelper
-import com.baanlink.app.service.AppUpdateManager
 import com.baanlink.app.service.UpdateCheckState
 import com.baanlink.app.ui.theme.BaanTheme
+import com.baanlink.app.ui.theme.resolveBaanFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -109,10 +116,12 @@ fun NetworkSettingsSheet(
     updateState: UpdateCheckState,
     apkServerUrl: String?,
     onToggleDarkMode: () -> Unit,
-    onSetFontPreset: (AppFontScalePreset) -> Unit,
+    onSetFontFamily: (AppFontFamilyPreset) -> Unit,
     onRemoveMember: (FamilyMember) -> Unit,
     onClearAllMessages: () -> Unit,
     onRenameFamily: (String) -> Unit,
+    onRenameSelf: (String) -> Unit,
+    onRenameMember: (FamilyMember, String) -> Unit,
     onUpdateMyIcon: (String) -> Unit,
     onClaimAdmin: () -> Unit,
     onRotateFamilyKey: () -> Unit,
@@ -167,9 +176,18 @@ fun NetworkSettingsSheet(
     var confirmRotateKey by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showRenameSelfDialog by remember { mutableStateOf(false) }
+    var selfNameDraft by remember(config.nickname) { mutableStateOf(config.nickname) }
+    var memberPendingRename by remember { mutableStateOf<FamilyMember?>(null) }
+    var memberRenameDraft by remember { mutableStateOf("") }
     var showAdminRecoveryBackupDialog by remember { mutableStateOf(false) }
     var familyNameDraft by remember(config.familyName) { mutableStateOf(config.familyName) }
     var memberPendingRemove by remember { mutableStateOf<FamilyMember?>(null) }
+
+    val totalMembersCount = members.size + 1
+    val nearbyCount = members.count { it.onlineStatus == MemberOnlineStatus.NEARBY }
+    val onlineCount = members.count { it.onlineStatus == MemberOnlineStatus.INTERNET }
+    val offlineCount = members.count { it.onlineStatus == MemberOnlineStatus.OFFLINE }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -185,75 +203,127 @@ fun NetworkSettingsSheet(
                 .padding(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Overflow-proof Header with live avatar + Admin Rename shortcut
+            // Clean Header: Avatar + Family Name + Compact Status Icon Counts + Self Rename (no version truncation / no reconnect button)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    MemberAvatar(
-                        name = config.nickname,
-                        size = 40.dp,
-                        iconKey = config.avatarIcon
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = config.familyName,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (config.isAdmin) {
-                                IconButton(
-                                    onClick = {
-                                        familyNameDraft = config.familyName
-                                        showRenameDialog = true
-                                    },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Edit,
-                                        contentDescription = "เปลี่ยนชื่อกลุ่ม",
-                                        tint = colors.tealPrimary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
+                MemberAvatar(
+                    name = config.nickname,
+                    size = 44.dp,
+                    iconKey = config.avatarIcon
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = config.familyName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (config.isAdmin) {
+                            IconButton(
+                                onClick = {
+                                    familyNameDraft = config.familyName
+                                    showRenameDialog = true
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "เปลี่ยนชื่อกลุ่ม",
+                                    tint = colors.tealPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
+                    }
+                    // Compact member & connection summary using standard icons + counts
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Groups, contentDescription = "สมาชิกทั้งหมด", tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "$totalMembersCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.BluetoothConnected, contentDescription = "ใกล้ตัว", tint = colors.safeGreen, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = "$nearbyCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.safeGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Cloud, contentDescription = "ออนไลน์", tint = colors.nostrBlue, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "$onlineCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.nostrBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.CloudOff, contentDescription = "เชื่อมไม่ได้", tint = colors.offlineText, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "$offlineCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.offlineText,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    // Self nickname + role + rename shortcut
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "${config.nickname} (${if (config.isAdmin) "เจ้าบ้าน" else "สมาชิก"}) • v${BuildConfig.VERSION_NAME}",
+                            text = "${config.nickname} (${if (config.isAdmin) "เจ้าบ้าน" else "สมาชิก"})",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        IconButton(
+                            onClick = {
+                                selfNameDraft = config.nickname
+                                showRenameSelfDialog = true
+                            },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "เปลี่ยนชื่อของฉัน",
+                                tint = colors.tealPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedButton(onClick = onReconnectAll, shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("เชื่อมใหม่")
                 }
             }
 
-            // 0. Personal Avatar Icon Picker (available for EVERY user including Host Admin!)
+            // 0. Personal Avatar Icon Picker (compact icon-only tiles, 24 diverse icons, zero Thai captions!)
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Face, contentDescription = null, tint = colors.tealPrimary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text("ไอคอนประจำตัวของฉัน", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                        Text("แตะเลือกเพื่อซิงก์ไอคอนไปยังทุกเครื่องในบ้านทันที", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                    }
+                    Text("ไอคอนประจำตัว", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 FlowRow(
@@ -264,45 +334,36 @@ fun NetworkSettingsSheet(
                         val selected = config.avatarIcon.equals(option.key, ignoreCase = true)
                         TactileCard(
                             onClick = { onUpdateMyIcon(option.key) },
+                            modifier = Modifier.size(42.dp),
                             containerColor = if (selected) colors.tealSoft else colors.surfaceMuted,
                             borderColor = if (selected) colors.tealPrimary else Color.Transparent,
                             borderWidth = if (selected) 1.5.dp else 1.dp,
                             shadowElevation = 0.dp,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(13.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Box(contentAlignment = Alignment.Center) {
                                 if (option.icon != null) {
                                     Icon(
                                         imageVector = option.icon,
                                         contentDescription = option.label,
                                         tint = if (selected) colors.tealPrimary else colors.textPrimary,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 } else {
                                     Text(
                                         text = config.nickname.trim().firstOrNull()?.uppercase() ?: "ส",
                                         color = if (selected) colors.tealPrimary else colors.textPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.labelLarge
+                                        style = MaterialTheme.typography.titleSmall
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = option.label,
-                                    color = if (selected) colors.tealPrimary else colors.textPrimary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                )
                             }
                         }
                     }
                 }
             }
 
-            // 1. Display: Dark/Light Mode + In-App Font Scale Preset
+            // 1. Display: Dark Mode (clean 1-line toggle) + Font Family Picker (4 bundled Thai fonts)
             SettingsCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -316,10 +377,7 @@ fun NetworkSettingsSheet(
                             tint = colors.radioAmber
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("โหมดมืด (Dark Mode)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                            Text("สบายตาตอนกลางคืนและประหยัดแบตจอ AMOLED", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
+                        Text("โหมดมืด", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                     }
                     Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
                 }
@@ -327,20 +385,26 @@ fun NetworkSettingsSheet(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.hairline)
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.FormatSize, contentDescription = null, tint = colors.tealPrimary)
+                    Icon(Icons.Default.FontDownload, contentDescription = null, tint = colors.tealPrimary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("ขนาดตัวอักษรในแอป", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text("รูปแบบฟอนต์", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    AppFontScalePreset.entries.forEach { preset ->
+                    AppFontFamilyPreset.entries.forEach { preset ->
                         FilterChip(
-                            selected = config.fontScalePreset == preset,
-                            onClick = { onSetFontPreset(preset) },
-                            label = { Text(preset.label, fontWeight = FontWeight.SemiBold) }
+                            selected = config.fontFamilyPreset == preset,
+                            onClick = { onSetFontFamily(preset) },
+                            label = {
+                                Text(
+                                    text = preset.label,
+                                    fontFamily = resolveBaanFontFamily(preset),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         )
                     }
                 }
@@ -440,8 +504,17 @@ fun NetworkSettingsSheet(
                                 }
                                 if (config.isAdmin) {
                                     IconButton(
+                                        onClick = {
+                                            memberRenameDraft = member.nickname
+                                            memberPendingRename = member
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "เปลี่ยนชื่อสมาชิก", tint = colors.tealPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
                                         onClick = { memberPendingRemove = member },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(34.dp)
                                     ) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "เอาสมาชิกออก", tint = colors.sosRed, modifier = Modifier.size(20.dp))
                                     }
@@ -463,7 +536,7 @@ fun NetworkSettingsSheet(
                     ) {
                         Icon(Icons.Default.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("สำรองสิทธิ์เจ้าบ้าน (Admin Recovery Link / QR)", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("สำรองสิทธิ์เจ้าบ้าน", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
@@ -479,7 +552,7 @@ fun NetworkSettingsSheet(
                     ) {
                         Icon(Icons.Default.Edit, contentDescription = null, tint = colors.tealPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("เปลี่ยนชื่อกลุ่มครอบครัว (ซิงก์ทุกเครื่อง)", color = colors.tealPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("เปลี่ยนชื่อกลุ่มครอบครัว", color = colors.tealPrimary, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
@@ -530,14 +603,7 @@ fun NetworkSettingsSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("QR เชิญคนในครอบครัว (สูงสุด 10 เครื่อง)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, textAlign = TextAlign.Center)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        "ให้เครื่องอื่นเปิด BaanLink แล้วสแกน QR นี้เพื่อเข้าวงเดียวกัน",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center
-                    )
+                    Text("QR เชิญคนในครอบครัว", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, textAlign = TextAlign.Center)
                     Spacer(modifier = Modifier.height(10.dp))
                     if (qrBitmap != null) {
                         Image(
@@ -566,16 +632,16 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 4. GitHub Auto-Update Card
+            // 4. App Auto-Update Card (clean: version number only, zero repo name or changelog)
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = colors.nostrBlue)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("อัปเดตเวอร์ชัน (GitHub Releases)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text("อัปเดตเวอร์ชัน", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "ปัจจุบัน: v${BuildConfig.VERSION_NAME} • ${AppUpdateManager.GITHUB_REPO}",
+                    text = "เวอร์ชันปัจจุบัน v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
@@ -585,11 +651,7 @@ fun NetworkSettingsSheet(
                     is UpdateCheckState.Checking -> Text("กำลังตรวจสอบเวอร์ชันใหม่...", color = colors.nostrBlue)
                     is UpdateCheckState.UpToDate -> Text("คุณใช้เวอร์ชันล่าสุดแล้ว (v${BuildConfig.VERSION_NAME})", color = colors.safeGreen, fontWeight = FontWeight.Bold)
                     is UpdateCheckState.Available -> {
-                        Text("พบเวอร์ชันใหม่ v${updateState.info.versionName}!", color = colors.nostrBlue, fontWeight = FontWeight.Bold)
-                        if (updateState.info.releaseNotes.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(updateState.info.releaseNotes.take(200), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
+                        Text("พบเวอร์ชันใหม่ v${updateState.info.versionName}", color = colors.nostrBlue, fontWeight = FontWeight.Bold)
                         Spacer(modifier = Modifier.height(8.dp))
                         Button(
                             onClick = { onDownloadUpdate(updateState.info) },
@@ -629,12 +691,12 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 5. Radio Diagnostics & Power
+            // 5. Signal Status & Power Toggles
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.BluetoothConnected, contentDescription = null, tint = colors.tealPrimary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("สัญญาณใกล้ตัว & การประหยัดพลังงาน", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
+                    Text("สถานะสัญญาณ", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Column(
@@ -642,20 +704,32 @@ fun NetworkSettingsSheet(
                         .fillMaxWidth()
                         .background(colors.surfaceMuted, RoundedCornerShape(12.dp))
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(
-                        text = "BT: ${if (radioHealth.bluetoothOn) "เปิด" else "ปิด"} • Wi-Fi: ${if (radioHealth.wifiOn) "เปิด" else "ปิด"} • พิกัด: ${if (radioHealth.locationOn) "เปิด" else "ปิด"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (radioHealth.bluetoothOn) colors.tealDark else colors.sosRed
-                    )
+                    // Standard radio icons paired with Check / Cross badges
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioIconBadge(
+                            icon = Icons.Default.Bluetooth,
+                            contentDescription = "Bluetooth",
+                            enabled = radioHealth.bluetoothOn
+                        )
+                        RadioIconBadge(
+                            icon = Icons.Default.Wifi,
+                            contentDescription = "Wi-Fi",
+                            enabled = radioHealth.wifiOn
+                        )
+                        RadioIconBadge(
+                            icon = Icons.Default.LocationOn,
+                            contentDescription = "พิกัด",
+                            enabled = radioHealth.locationOn
+                        )
+                    }
                     Text("BLE-Direct: ${radioHealth.bleStatus}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     Text("Nearby GNC: ${radioHealth.gncStatus}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                    Text(
-                        text = "ตอนพับแอป: รับ ว.2 + SOS ทันที, พักส่งรูปใหญ่จนกว่าจะเปิดแอป",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.tealDark
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -664,21 +738,12 @@ fun NetworkSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "เฝ้ารับสัญญาณตลอดเวลา (Standby)",
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            if (config.alwaysActiveStandby)
-                                "เปิดเป็นค่าเริ่มต้น • ปลุกตัวเองอัตโนมัติหลังรีสตาร์ทหรือพับแอป"
-                            else
-                                "ปิดอยู่ • จะรับส่งเฉพาะตอนเปิดหน้าแอปเท่านั้น",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
-                        )
-                    }
+                    Text(
+                        "รับสัญญาณตลอดเวลา",
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
                     Switch(checked = config.alwaysActiveStandby, onCheckedChange = onSetAlwaysActiveStandby)
                 }
 
@@ -732,10 +797,7 @@ fun NetworkSettingsSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.BatterySaver, contentDescription = null, tint = colors.radioAmber)
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("โหมดประหยัดแบตสูงสุด", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                            Text("ลดรอบสแกนเมื่อไฟดับยาวหลายวัน", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
+                        Text("ประหยัดแบตสูงสุด", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                     }
                     Switch(checked = config.batterySaverMode, onCheckedChange = onSetBatterySaver)
                 }
@@ -751,18 +813,13 @@ fun NetworkSettingsSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.Cloud, contentDescription = null, tint = colors.nostrBlue)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Nostr Relays (หลัก 3 + สำรอง 5)", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Nostr Relays", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { editingRelays = !editingRelays }) {
                         Text(if (editingRelays) "ปิด" else "แก้ไข")
                     }
                 }
-                Text(
-                    text = "เปิดใช้งานพร้อมกันสูงสุด 3 แห่งเพื่อประหยัดแบต หากตัวหลักล่มจะสลับไปใช้ตัวสำรองให้อัตโนมัติ",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 relays.forEach { relay ->
                     val dotColor = when {
                         relay.connected -> colors.safeGreen
@@ -830,14 +887,9 @@ fun NetworkSettingsSheet(
                 }
             }
 
-            // 7. Offline Self-APK Share (stacked full-width buttons -> ZERO text wrapping issues!)
+            // 7. Offline Self-APK Share
             SettingsCard {
                 Text("แชร์ไฟล์ติดตั้ง APK แบบไร้เน็ต", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-                Text(
-                    "ส่งแอปนี้ให้คนในบ้านติดตั้งได้ทันทีแม้ไม่มีอินเทอร์เน็ต",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -856,7 +908,7 @@ fun NetworkSettingsSheet(
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("ส่งไฟล์ APK (Bluetooth / Quick Share)")
+                        Text("ส่งไฟล์ผ่าน บลูทูธ/ควิกแชร์")
                     }
                     Button(
                         onClick = onToggleApkHttpServer,
@@ -870,7 +922,7 @@ fun NetworkSettingsSheet(
                     ) {
                         Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (apkServerUrl != null) "ปิดลิงก์โหลดผ่าน Wi-Fi" else "เปิด QR โหลดผ่าน Wi-Fi ไร้เน็ต", color = Color.White)
+                        Text(if (apkServerUrl != null) "ปิดโหลดผ่าน ไวไฟไดเร็ก" else "โหลดผ่าน ไวไฟไดเร็ก", color = Color.White)
                     }
                 }
                 if (apkServerUrl != null) {
@@ -1116,6 +1168,74 @@ fun NetworkSettingsSheet(
         )
     }
 
+    // Self rename dialog (available to every member & Host Admin)
+    if (showRenameSelfDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameSelfDialog = false },
+            containerColor = colors.surface,
+            title = { Text("เปลี่ยนชื่อของคุณ") },
+            text = {
+                OutlinedTextField(
+                    value = selfNameDraft,
+                    onValueChange = { selfNameDraft = it },
+                    label = { Text("ชื่อใหม่") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = selfNameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val next = selfNameDraft.trim()
+                        if (next.isNotEmpty()) {
+                            onRenameSelf(next)
+                            showRenameSelfDialog = false
+                        }
+                    }
+                ) { Text("บันทึกชื่อ", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameSelfDialog = false }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    // Host Admin rename any member dialog
+    memberPendingRename?.let { target ->
+        AlertDialog(
+            onDismissRequest = { memberPendingRename = null },
+            containerColor = colors.surface,
+            title = { Text("เปลี่ยนชื่อของ \"${target.nickname}\"") },
+            text = {
+                OutlinedTextField(
+                    value = memberRenameDraft,
+                    onValueChange = { memberRenameDraft = it },
+                    label = { Text("ชื่อใหม่ของสมาชิก") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = memberRenameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val next = memberRenameDraft.trim()
+                        if (next.isNotEmpty()) {
+                            onRenameMember(target, next)
+                            memberPendingRename = null
+                        }
+                    }
+                ) { Text("บันทึกชื่อ", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPendingRename = null }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
@@ -1135,6 +1255,31 @@ fun NetworkSettingsSheet(
             dismissButton = {
                 TextButton(onClick = { confirmLeave = false }) { Text("ยกเลิก") }
             }
+        )
+    }
+}
+
+@Composable
+private fun RadioIconBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean
+) {
+    val colors = BaanTheme.colors
+    val statusColor = if (enabled) colors.safeGreen else colors.sosRed
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) colors.textPrimary else colors.textTertiary,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(3.dp))
+        Icon(
+            imageVector = if (enabled) Icons.Default.Check else Icons.Default.Close,
+            contentDescription = if (enabled) "เปิด" else "ปิด",
+            tint = statusColor,
+            modifier = Modifier.size(16.dp)
         )
     }
 }
